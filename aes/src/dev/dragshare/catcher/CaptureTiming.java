@@ -238,6 +238,54 @@ public final class CaptureTiming {
         return name.toLowerCase(java.util.Locale.ROOT);
     }
 
+    /** WeChat message content stores the sticker MD5 as an emoji XML attribute. */
+    public static String weChatEmojiHash(String content) {
+        if (content == null || content.length() > 65536) return null;
+        int start = content.indexOf("<emoji");
+        if (start < 0 || start + 6 >= content.length()
+                || !Character.isWhitespace(content.charAt(start + 6))) return null;
+        int end = content.indexOf('>', start);
+        if (end < 0) return null;
+        java.util.regex.Matcher match = java.util.regex.Pattern.compile(
+                "(?:^|\\s)md5\\s*=\\s*['\"]([0-9a-fA-F]{32})['\"]")
+                .matcher(content.substring(start + 6, end));
+        return match.find() ? imageSourceHash(match.group(1)) : null;
+    }
+
+    /** Decode only fields/getters explicitly named MD5; arbitrary 16-byte data is not a hash. */
+    public static String binaryImageHash(byte[] value) {
+        if (value == null || value.length != 16) return null;
+        char[] out = new char[32];
+        char[] hex = "0123456789abcdef".toCharArray();
+        for (int i = 0; i < value.length; i++) {
+            out[i * 2] = hex[(value[i] & 255) >>> 4];
+            out[i * 2 + 1] = hex[value[i] & 15];
+        }
+        return new String(out);
+    }
+
+    /** Bounded values from metadata containers; never follows arbitrary Java implementation fields. */
+    public static Object[] imageMetadataValues(Object node, int limit) {
+        java.util.ArrayList<Object> result = new java.util.ArrayList<>();
+        int max = Math.max(0, Math.min(16, limit));
+        if (max == 0) return result.toArray();
+        if (node instanceof java.util.Map) {
+            for (Object value : ((java.util.Map<?, ?>) node).values()) {
+                result.add(value);
+                if (result.size() >= max) break;
+            }
+        } else if (node instanceof Iterable) {
+            for (Object value : (Iterable<?>) node) {
+                result.add(value);
+                if (result.size() >= max) break;
+            }
+        } else if (node instanceof Object[]) {
+            Object[] values = (Object[]) node;
+            for (int i = 0; i < values.length && i < max; i++) result.add(values[i]);
+        }
+        return result.toArray();
+    }
+
     /** Rank encoded sources of the same touched image without decoding their pixels. */
     public static boolean preferEncodedImage(int width, int height, long bytes,
             long bestPixels, long bestBytes) {

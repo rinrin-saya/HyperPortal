@@ -11,6 +11,7 @@ public final class CaptureTimingTest {
         testImageMagicSniffing();
         testEncodedImageSelection();
         testAnimatedSourceLookup();
+        testStickerMetadata();
         System.out.println("CaptureTimingTest PASSED");
     }
 
@@ -238,6 +239,38 @@ public final class CaptureTimingTest {
         assertNull(CaptureTiming.imageSourceHash(md5 + ".png"), "do not derive animation from thumbnails");
         assertNull(CaptureTiming.imageSourceHash("0123456789abcdef0123456789abcdeg"), "reject non-hex");
         assertNull(CaptureTiming.imageSourceHash(null), "null source");
+    }
+
+    private static void testStickerMetadata() {
+        String hash = "0123456789abcdef0123456789abcdef";
+        assertEquals(hash, CaptureTiming.weChatEmojiHash(
+                "<msg><emoji md5=\"" + hash.toUpperCase() + "\" type=\"2\"/></msg>"),
+                "message XML emoji hash reaches source lookup");
+        assertEquals(hash, CaptureTiming.weChatEmojiHash("<emoji\n md5 = '" + hash + "' />"),
+                "single quotes and XML whitespace");
+        assertNull(CaptureTiming.weChatEmojiHash("<msg md5=\"" + hash + "\"/>"),
+                "other message hashes must not select a sticker");
+        assertNull(CaptureTiming.weChatEmojiHash("<emoji thumbmd5=\"" + hash + "\"/>"),
+                "thumbnail hash must not replace the animation hash");
+        assertNull(CaptureTiming.weChatEmojiHash("<emojilist md5=\"" + hash + "\"/>"),
+                "only the emoji element is accepted");
+        byte[] digest = new byte[]{1,35,69,103,(byte)137,(byte)171,(byte)205,(byte)239,
+                1,35,69,103,(byte)137,(byte)171,(byte)205,(byte)239};
+        assertEquals(hash, CaptureTiming.binaryImageHash(digest), "binary MD5 including signed bytes");
+        assertNull(CaptureTiming.binaryImageHash(new byte[15]), "truncated MD5 rejected");
+        Object payload = new Object();
+        java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
+        map.put("emoji", payload);
+        Object[] mapped = CaptureTiming.imageMetadataValues(map, 16);
+        assertTrue(mapped.length == 1 && mapped[0] == payload, "map yields payload values");
+        Object[] listed = CaptureTiming.imageMetadataValues(java.util.Arrays.asList(payload), 16);
+        assertTrue(listed.length == 1 && listed[0] == payload, "element list yields message payload");
+        assertEquals(1, CaptureTiming.imageMetadataValues(new Object[]{payload, null}, 1).length,
+                "array traversal respects its bound");
+        assertEquals(0, CaptureTiming.imageMetadataValues(map, 0).length, "zero traversal budget");
+        assertEquals(0, CaptureTiming.imageMetadataValues(payload, 16).length, "no arbitrary objects");
+        Object[] many = new Object[30];
+        assertEquals(16, CaptureTiming.imageMetadataValues(many, 100).length, "hard traversal cap");
     }
 
     private static void assertTrue(boolean cond, String msg) {

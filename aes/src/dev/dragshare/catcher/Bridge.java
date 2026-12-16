@@ -1216,6 +1216,9 @@ public final class Bridge {
     }
 
     private static void onRecognitionSucceeded(View target, Bundle payload, Object content) {
+        // Native AES, anchor snapshots and rule extraction all converge here.
+        // A native Bitmap result must not bypass encoded-source discovery.
+        if (needsAnimatedProbe(target, payload)) attachAnimatedSource(target, payload);
         performRecognitionHaptic(target);
         sDragOriginX = getTouchRawX();
         sDragOriginY = getTouchRawY();
@@ -3089,6 +3092,9 @@ public final class Bridge {
             // The stock fetcher already found content. Keep its result instead
             // of running a second, potentially expensive extraction pass.
             if (origin != null && isBundleMeaningful(origin)) {
+                if (isTouchInsideView(view) && needsAnimatedProbe(view, origin)) {
+                    attachAnimatedSource(view, origin);
+                }
                 return sanitizeBundle(origin);
             }
             if (view != null && sLastPreExtractGen == sGestureGeneration
@@ -8658,7 +8664,9 @@ public final class Bridge {
             "getOriginal", "getTarget", "getContent", "getBuffer", "getGifBuffer",
             "getOriginalFilePath", "getOriginalPath", "getOriginalFile", "getThumbPath",
             "getBigMsgUrl", "getRawMsgUrl", "getMd5", "getMD5", "getEmojiInfo",
-            "getEmoji", "getFullPath", "getOriginalAbsolutePath", "getThumbAbsolutePath"
+            "getEmoji", "getFullPath", "getOriginalAbsolutePath", "getThumbAbsolutePath",
+            "getEmoticon", "getEmoticonInfo", "getElements", "getElement", "getMd5Bytes",
+            "getLocalFilePath", "getFile", "getAbsolutePath"
     };
 
     private static final class AnimatedClassPlan {
@@ -8785,14 +8793,41 @@ public final class Bridge {
             queue.add(((ImageView) root).getDrawable());
             depths.add(0);
         }
-        int budget = 180;
-        while (!queue.isEmpty() && budget-- > 0) {
+        // Keyed tags and a small number of parent tags belong to the touched
+        // message; never walk parent Views or a conversation's sibling messages.
+        View tagView = root;
+        for (int level = 0; tagView != null && level < 4; level++) {
+            if (level > 0 && tagView.getTag() != null) {
+                queue.add(tagView.getTag());
+                depths.add(0);
+            }
+            try {
+                Object keyed = getField(tagView, "mKeyedTags");
+                if (keyed instanceof android.util.SparseArray) {
+                    android.util.SparseArray<?> tags = (android.util.SparseArray<?>) keyed;
+                    for (int i = 0; i < Math.min(tags.size(), 16); i++) {
+                        Object value = tags.valueAt(i);
+                        if (value != null) { queue.add(value); depths.add(0); }
+                    }
+                }
+            } catch (Throwable ignored) { }
+            ViewParent parent = tagView.getParent();
+            if (!(parent instanceof ViewGroup)) break;
+            ViewGroup group = (ViewGroup) parent;
+            String name = group.getClass().getName();
+            if (group.getChildCount() > 12 || name.contains("Recycler")
+                    || group instanceof android.widget.AdapterView) break;
+            tagView = group;
+        }
+        int budget = 240;
+        while (!queue.isEmpty() && budget > 0) {
             Object node = queue.poll();
             Integer depthBox = depths.poll();
             int depth = depthBox == null ? 0 : depthBox;
             if (node == null || seen.put(node, Boolean.TRUE) != null) {
                 continue;
             }
+            budget--;
             if (node instanceof File) {
                 String path = ((File) node).getAbsolutePath();
                 if (!hint.candidatePaths.contains(path) && hint.candidatePaths.size() < 16) {
@@ -8802,6 +8837,10 @@ public final class Bridge {
             }
             if (node instanceof String) {
                 String text = (String) node;
+                String emojiHash = CaptureTiming.weChatEmojiHash(text);
+                if (emojiHash != null && hint.hashes.size() < 8 && !hint.hashes.contains(emojiHash)) {
+                    hint.hashes.add(emojiHash);
+                }
                 if (text.length() <= 512) {
                     String hash = CaptureTiming.imageSourceHash(text);
                     if (hint.hashes.size() < 8 && hash != null && !hint.hashes.contains(hash)) {
@@ -8862,6 +8901,15 @@ public final class Bridge {
                 continue;
             }
             if (node instanceof Context || (node instanceof View && node != root)) continue;
+            if (node instanceof Map || node instanceof Iterable || node instanceof Object[]) {
+                for (Object value : CaptureTiming.imageMetadataValues(node, 16)) {
+                    if (value != null && queue.size() < 512) {
+                        queue.add(value);
+                        depths.add(depth + 1);
+                    }
+                }
+                continue;
+            }
             Class<?> type = node.getClass();
             String typeName = type.getName();
             if (typeName.startsWith("java.") || typeName.startsWith("android.graphics.Bitmap")) {
@@ -8871,7 +8919,13 @@ public final class Bridge {
             for (Method method : plan.accessors) {
                 try {
                     Object value = method.invoke(node);
-                    if (value != null) {
+                    if (value instanceof byte[] && method.getName().toLowerCase(Locale.US).contains("md5")) {
+                        String hash = CaptureTiming.binaryImageHash((byte[]) value);
+                        if (hash != null && hint.hashes.size() < 8 && !hint.hashes.contains(hash)) {
+                            hint.hashes.add(hash);
+                        }
+                    }
+                    if (value != null && queue.size() < 512) {
                         // Route getter results through the same leaf handlers as fields:
                         // getMd5() strings and content URIs must not disappear here.
                         queue.add(value);
@@ -8883,7 +8937,13 @@ public final class Bridge {
             for (Field field : plan.fields) {
                 try {
                     Object value = field.get(node);
-                    if (value != null) {
+                    if (value instanceof byte[] && field.getName().toLowerCase(Locale.US).contains("md5")) {
+                        String hash = CaptureTiming.binaryImageHash((byte[]) value);
+                        if (hash != null && hint.hashes.size() < 8 && !hint.hashes.contains(hash)) {
+                            hint.hashes.add(hash);
+                        }
+                    }
+                    if (value != null && queue.size() < 512) {
                         queue.add(value);
                         depths.add(depth + 1);
                     }
@@ -8891,6 +8951,10 @@ public final class Bridge {
                 }
             }
         }
+        PortalLog.i(TAG, "sticker-source-v2 pkg=" + pkg + " view=" + root.getClass().getName()
+                + " nodes=" + seen.size() + " pending=" + queue.size()
+                + " paths=" + hint.candidatePaths.size() + " uris=" + hint.candidateUris.size()
+                + " bytes=" + hint.candidateBytes.size() + " hashes=" + hint.hashes.size());
         return hint.isEmpty() ? null : hint;
     }
 
@@ -9327,7 +9391,7 @@ public final class Bridge {
                 sPendingAnimatedHints.put(hintId, hint);
             }
             result.putInt("animatedHintId", hintId);
-            PortalLog.d(TAG, "attachAnimatedSource queued hintId=" + hintId
+            PortalLog.i(TAG, "attachAnimatedSource queued hintId=" + hintId
                     + " paths=" + hint.candidatePaths.size()
                     + " uris=" + hint.candidateUris.size()
                     + " bytes=" + hint.candidateBytes.size()
