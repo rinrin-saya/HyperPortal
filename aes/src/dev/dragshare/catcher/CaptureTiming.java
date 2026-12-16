@@ -286,6 +286,29 @@ public final class CaptureTiming {
         return result.toArray();
     }
 
+    /** Only animation containers supported by the source decoder, never HEIF/AVIF ftyp. */
+    public static String detectAnimationMimeFromMagic(byte[] head) {
+        if (head == null) return null;
+        String image = detectImageMimeFromMagic(head, head.length);
+        if ("image/gif".equals(image) || "image/webp".equals(image)) return image;
+        if (head.length >= 12 && head[4] == 'f' && head[5] == 't'
+                && head[6] == 'y' && head[7] == 'p') {
+            String brand = new String(head, 8, 4, java.nio.charset.StandardCharsets.US_ASCII);
+            if (brand.equals("isom") || brand.equals("iso2") || brand.equals("mp41")
+                    || brand.equals("mp42") || brand.equals("avc1")) return "video/mp4";
+        }
+        return null;
+    }
+
+    /** Visit media state before listeners, layout helpers and unrelated app bookkeeping. */
+    public static int imageSourceFieldPriority(String name) {
+        String key = name.toLowerCase(java.util.Locale.ROOT);
+        return key.contains("anim") || key.contains("drawable") || key.contains("image")
+                || key.contains("photo") || key.contains("source") || key.contains("path")
+                || key.contains("emoji") || key.contains("emoticon") || key.contains("md5")
+                || key.contains("message") ? 0 : 1;
+    }
+
     /** Rank encoded sources of the same touched image without decoding their pixels. */
     public static boolean preferEncodedImage(int width, int height, long bytes,
             long bestPixels, long bestBytes) {

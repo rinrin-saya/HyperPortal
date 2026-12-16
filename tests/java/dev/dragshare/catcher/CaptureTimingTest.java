@@ -12,6 +12,7 @@ public final class CaptureTimingTest {
         testEncodedImageSelection();
         testAnimatedSourceLookup();
         testStickerMetadata();
+        testEncodedAnimationContainers();
         System.out.println("CaptureTimingTest PASSED");
     }
 
@@ -271,6 +272,27 @@ public final class CaptureTimingTest {
         assertEquals(0, CaptureTiming.imageMetadataValues(payload, 16).length, "no arbitrary objects");
         Object[] many = new Object[30];
         assertEquals(16, CaptureTiming.imageMetadataValues(many, 100).length, "hard traversal cap");
+    }
+
+    private static void testEncodedAnimationContainers() {
+        assertEquals("image/gif", CaptureTiming.detectAnimationMimeFromMagic(
+                new byte[]{'G','I','F','8','9','a'}), "GIF original remains GIF");
+        assertEquals("video/mp4", CaptureTiming.detectAnimationMimeFromMagic(
+                new byte[]{0,0,0,24,'f','t','y','p','i','s','o','m'}),
+                "Telegram GIF backed by MP4 keeps its real container");
+        assertNull(CaptureTiming.detectAnimationMimeFromMagic(
+                new byte[]{0,0,0,24,'f','t','y','p','a','v','i','f'}),
+                "AVIF must not be mislabeled MP4");
+        assertNull(CaptureTiming.detectAnimationMimeFromMagic(
+                new byte[]{(byte)255,(byte)216,(byte)255}), "JPEG preview is not animation");
+        assertNull(CaptureTiming.detectAnimationMimeFromMagic(new byte[5]), "short header");
+        assertNull(CaptureTiming.detectAnimationMimeFromMagic(null), "missing header");
+        assertTrue(CaptureTiming.imageSourceFieldPriority("currentMediaDrawable")
+                < CaptureTiming.imageSourceFieldPriority("touchListener"),
+                "decoder state precedes bookkeeping in bounded source lookup");
+        assertTrue(CaptureTiming.imageSourceFieldPriority("photoImage")
+                < CaptureTiming.imageSourceFieldPriority("layoutHelper"),
+                "Telegram image receiver precedes layout state");
     }
 
     private static void assertTrue(boolean cond, String msg) {

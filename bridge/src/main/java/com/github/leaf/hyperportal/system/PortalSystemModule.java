@@ -2275,8 +2275,9 @@ public final class PortalSystemModule {
     /** Uses the same checked URI-grant path as AMS, with an explicit target user. */
     private static void grantPortalUriToUser(String pkg, Uri uri, int flags, int targetUserId)
             throws Exception {
-        Class<?> services = Class.forName("com.android.server.LocalServices");
-        Class<?> grantsType = Class.forName("com.android.server.uri.UriGrantsManagerInternal");
+        ClassLoader loader = sSystemClassLoader != null ? sSystemClassLoader : resolveSystemClassLoader();
+        Class<?> services = Class.forName("com.android.server.LocalServices", false, loader);
+        Class<?> grantsType = Class.forName("com.android.server.uri.UriGrantsManagerInternal", false, loader);
         Object grants = services.getMethod("getService", Class.class).invoke(null, grantsType);
         if (grants == null) throw new IllegalStateException("URI grants service unavailable");
         Intent data = new Intent().setData(uri).setFlags(flags);
