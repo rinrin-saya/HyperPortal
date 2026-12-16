@@ -217,6 +217,13 @@ public final class PortalSystemUiModule {
         return Looper.myLooper() == Looper.getMainLooper();
     }
 
+    private static Uri ownerSystemUiUri(Uri uri) {
+        if (uri != null && PortalUserRouting.isOwnerSystemUiAuthority(uri.getAuthority())) {
+            return uri.buildUpon().encodedAuthority(SYSUI_PROVIDER_AUTHORITY).build();
+        }
+        return uri;
+    }
+
     private static String extractIncomingName(Uri uri) {
         if (uri == null || !SYSUI_PROVIDER_AUTHORITY.equals(uri.getAuthority())) {
             return null;
@@ -234,6 +241,7 @@ public final class PortalSystemUiModule {
     }
 
     private static boolean awaitIncomingUriReady(Uri uri) {
+        uri = ownerSystemUiUri(uri);
         String name = extractIncomingName(uri);
         if (name == null) {
             return uri != null;
@@ -1847,7 +1855,7 @@ public final class PortalSystemUiModule {
                     || !clip.getDescription().hasMimeType(PORTAL_DRAG_MIME)) return false;
             // The actual global-drag ClipData is authoritative, not an older ACTION_SHOW.
             ClipData.Item source = clip.getItemAt(0);
-            Uri uri = source.getUri();
+            Uri uri = ownerSystemUiUri(source.getUri());
             String text = source.getText() == null ? null : source.getText().toString();
             if (uri != null) {
                 // startSystemDrag may stage a final bitmap fallback after SHOW's
@@ -1889,7 +1897,7 @@ public final class PortalSystemUiModule {
         private boolean onTransferDockIslandDrop(ClipData clip) {
             if (!mUseTransferDockIsland || !isMasterEnabled() || clip.getItemCount() == 0) return false;
             ClipData.Item item = clip.getItemAt(0);
-            Uri uri = item.getUri();
+            Uri uri = ownerSystemUiUri(item.getUri());
             String text = item.getText() != null ? item.getText().toString() : null;
             if (uri != null) {
                 // AES stages the original in SystemUI before starting the drag.
@@ -2666,6 +2674,24 @@ public final class PortalSystemUiModule {
             sHandler.post(() -> toast(msg));
         }
 
+        private void grantIncomingToSender(String pkg, int uid) {
+            // Identity comes from BroadcastOptions, never a caller-supplied extra.
+            if (uid <= 0 || !isSamePackageUid(uid, pkg)) return;
+            if (PortalUserRouting.userId(uid) == 0) {
+                grantIncomingPrefixToPackage(mContext, pkg);
+                return;
+            }
+            // Context.grantUriPermission always targets the process's own user.
+            // Ask system_server's URI-grants service to target the actual clone.
+            Intent request = new Intent("com.github.leaf.hyperportal.GRANT_CLONE_STAGING");
+            request.setPackage("android");
+            request.putExtra("package", pkg);
+            request.putExtra("source_uid", uid);
+            android.app.BroadcastOptions options = android.app.BroadcastOptions.makeBasic();
+            options.setShareIdentityEnabled(true);
+            mContext.sendBroadcast(request, null, options.toBundle());
+        }
+
         public void registerReceivers() {
             IntentFilter filter = new IntentFilter();
             filter.addAction(ACTION_DRAG_STATE);
@@ -2693,7 +2719,19 @@ public final class PortalSystemUiModule {
                     }
                 }
             };
-            mContext.registerReceiver(mReceiver, filter, Context.RECEIVER_EXPORTED);
+            // The receiver lives in owner-user SystemUI; clone apps broadcast
+            // from their own user. Registering only for user 0 silently loses SHOW.
+            try {
+                Method register = Context.class.getMethod("registerReceiverAsUser",
+                        BroadcastReceiver.class, android.os.UserHandle.class, IntentFilter.class,
+                        String.class, Handler.class, int.class);
+                android.os.UserHandle all = (android.os.UserHandle)
+                        android.os.UserHandle.class.getField("ALL").get(null);
+                register.invoke(mContext, mReceiver, all, filter, null, sHandler, Context.RECEIVER_EXPORTED);
+            } catch (ReflectiveOperationException | SecurityException failure) {
+                PortalLog.w(TAG, "Cross-user portal receiver unavailable; owner-user fallback", failure);
+                mContext.registerReceiver(mReceiver, filter, Context.RECEIVER_EXPORTED);
+            }
             // Home-page restart button. Only the HyperPortal app (or the
             // system) may ask SystemUI to recycle itself; the actual kill is
             // posted so the broadcast returns before the process dies.
@@ -2883,7 +2921,7 @@ public final class PortalSystemUiModule {
                 final String requestedPackage = pkg;
                 executeBackground(() -> {
                     if (isSamePackageUid(senderUid, requestedPackage)) {
-                        grantIncomingPrefixToPackage(mContext, requestedPackage);
+                        grantIncomingToSender(requestedPackage, senderUid);
                     }
                 });
                 return;
@@ -2933,7 +2971,7 @@ public final class PortalSystemUiModule {
                 String sourcePkg = intent.getStringExtra("source_package");
                 if (!TextUtils.isEmpty(sourcePkg)) {
                     executeBackground(() -> {
-                        if (isSamePackageUid(senderUid, sourcePkg)) grantIncomingPrefixToPackage(mContext, sourcePkg);
+                        grantIncomingToSender(sourcePkg, senderUid);
                     });
                 }
                 mGallerySavedThisDrag = new java.util.concurrent.atomic.AtomicBoolean();
@@ -2965,7 +3003,7 @@ public final class PortalSystemUiModule {
                 }
                 String uriStr = intent.getStringExtra("imageUri");
                 if (uriStr != null) {
-                    mImageUri = Uri.parse(uriStr);
+                    mImageUri = ownerSystemUiUri(Uri.parse(uriStr));
                 }
                 mDragSourceUri = mImageUri;
                 mImageMime = intent.getStringExtra("imageMimeType");
