@@ -21,6 +21,16 @@ public class PortalUserRoutingTest {
         assertEquals(10, PortalUserRouting.userId(1010123));
     }
 
+    @Test public void onlyTheVisibleSystemUiHostsCrossUserDrags() {
+        assertTrue(PortalUserRouting.hostsPortal(1000, "com.android.systemui"));
+        assertTrue(PortalUserRouting.hostsPortal(10123, "com.android.systemui"));
+        assertFalse(PortalUserRouting.hostsPortal(99901000, "com.android.systemui"));
+        assertFalse(PortalUserRouting.hostsPortal(1010123, "com.android.systemui"));
+        assertFalse(PortalUserRouting.hostsPortal(1000, "com.android.systemui:screenshot"));
+        assertFalse(PortalUserRouting.hostsPortal(-1, "com.android.systemui"));
+        assertFalse(PortalUserRouting.hostsPortal(1000, null));
+    }
+
     @Test(expected = IllegalArgumentException.class)
     public void missingIdentityCannotBecomeAnOwnerUserGrant() {
         PortalUserRouting.userId(-1);

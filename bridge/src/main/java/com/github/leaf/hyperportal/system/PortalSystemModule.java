@@ -2450,7 +2450,11 @@ public final class PortalSystemModule {
             if (Build.VERSION.SDK_INT >= 29) {
                 intent.addFlags(0x01000000); // FLAG_RECEIVER_INCLUDE_BACKGROUND
             }
-            ctx.sendBroadcast(intent);
+            Method broadcast = Context.class.getMethod("sendBroadcastAsUser",
+                    Intent.class, android.os.UserHandle.class);
+            android.os.UserHandle all = (android.os.UserHandle)
+                    android.os.UserHandle.class.getField("ALL").get(null);
+            broadcast.invoke(ctx, intent, all);
             log(PortalLog.INFO, TAG, "config snapshot pushed pos=" + sTriggerPosition
                     + " threshold=" + Math.round(sTriggerThreshold * 100));
         } catch (Throwable throwable) {

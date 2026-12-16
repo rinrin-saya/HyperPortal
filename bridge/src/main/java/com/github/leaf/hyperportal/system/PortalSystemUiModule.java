@@ -304,11 +304,11 @@ public final class PortalSystemUiModule {
 
     public static void initSystemUi(XposedInterface xposed, XposedModuleInterface.PackageLoadedParam param) {
         sXposed = xposed;
-        if (isSecondarySystemUiProcess()) {
-            // Only the main SystemUI process owns the portal window and the
-            // FileProvider hooks; a ":xxx" helper process must not install a
-            // second overlay or answer drag broadcasts.
-            PortalLog.i(TAG, "skipping portal overlay in secondary SystemUI process");
+        if (!PortalUserRouting.hostsPortal(android.os.Process.myUid(), Application.getProcessName())) {
+            // Clone-user SystemUI can share the main process name, but has no
+            // visible island plug-in. It must not also consume clone broadcasts.
+            PortalLog.i(TAG, "skipping invisible SystemUI uid=" + android.os.Process.myUid()
+                    + " process=" + Application.getProcessName());
             return;
         }
         try {
@@ -1001,6 +1001,16 @@ public final class PortalSystemUiModule {
 
         private final ExecutorService mQrExecutor = previewExecutor("hyperportal-qr");
         private final ExecutorService mImageExecutor = previewExecutor("hyperportal-image");
+        private final ExecutorService mTargetsExecutor = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "hyperportal-targets");
+            thread.setDaemon(true);
+            return thread;
+        });
+        private final ExecutorService mIslandExecutor = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "hyperportal-island");
+            thread.setDaemon(true);
+            return thread;
+        });
         private final ExecutorService mDropExecutor = Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, "hyperportal-drop");
             thread.setDaemon(true);
@@ -1086,6 +1096,8 @@ public final class PortalSystemUiModule {
             mQrExecutor.shutdownNow();
             mImageExecutor.shutdownNow();
             mDropExecutor.shutdownNow();
+            mTargetsExecutor.shutdownNow();
+            mIslandExecutor.shutdownNow();
             if (mOcrRequest != null) mOcrRequest.cancel();
             if (mTransferDockController != null) mTransferDockController.dispose();
             if (mTransferDockIsland != null) mTransferDockIsland.dispose();
@@ -1349,7 +1361,7 @@ public final class PortalSystemUiModule {
             final String mime = mImageMime;
             final boolean isImage = (mBitmap != null || mHasPreviewBitmap || mImageUri != null);
             final int payloadRevision = mPayloadRevision;
-            executeBackground(() -> {
+            mTargetsExecutor.execute(() -> {
                 long started = SystemClock.uptimeMillis();
                 List<AppTarget> built = null;
                 try {
@@ -1800,7 +1812,7 @@ public final class PortalSystemUiModule {
         private TransferDockIslandController transferDockIsland() {
             if (mTransferDockIsland == null) {
                 mTransferDockIsland = new TransferDockIslandController(
-                        mContext, sHandler, PortalSystemUiModule::executeBackground, this::onTransferDockIslandDrop,
+                        mContext, sHandler, task -> { if (!sDisposed) mIslandExecutor.execute(task); }, this::onTransferDockIslandDrop,
                         (item, clip, x, y) -> onIslandAppBarDrop(item, clip, x, y));
             }
             return mTransferDockIsland;
@@ -2978,9 +2990,8 @@ public final class PortalSystemUiModule {
                 mPayloadRevision++;
                 mPayloadAvailable = true;
                 mIgnoreUntilNextPayload = false;
-                mTargets.clear();
                 mAppTargetsResolved = false;
-                syncIslandAppBarTargets();
+                // Keep the previous targets visible while the new payload builds.
                 if (mTransferDockIsland != null) mTransferDockIsland.prepareAppBarDrag();
                 mText = intent.getStringExtra("viewContent");
                 mBitmap = null;
@@ -3014,7 +3025,8 @@ public final class PortalSystemUiModule {
                         sStagingRegistry.registerPending(stagingName, -1);
                     }
                 }
-                PortalLog.i(TAG, "ACTION_SHOW text=" + (mText == null ? "null" : mText.length())
+                PortalLog.i(TAG, "ACTION_SHOW hostUid=" + android.os.Process.myUid()
+                        + " senderUid=" + senderUid + " text=" + (mText == null ? "null" : mText.length())
                         + " bitmap=" + (mBitmap == null ? "null" : mBitmap.getWidth() + "x" + mBitmap.getHeight())
                         + " previewBytes=" + (mPreviewBytes == null ? 0 : mPreviewBytes.length)
                         + " uri=" + mImageUri + " url=" + mImageUrl + " mime=" + mImageMime);

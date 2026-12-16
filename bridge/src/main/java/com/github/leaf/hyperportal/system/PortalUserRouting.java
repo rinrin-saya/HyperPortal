@@ -11,6 +11,11 @@ public final class PortalUserRouting {
         return AUTHORITY.equals(authority) || ("0@" + AUTHORITY).equals(authority);
     }
 
+    /** Only owner-user main SystemUI has the visible status bar and island plug-in. */
+    public static boolean hostsPortal(int uid, String process) {
+        return uid >= 0 && userId(uid) == 0 && "com.android.systemui".equals(process);
+    }
+
     public static int userId(int uid) {
         if (uid < 0) throw new IllegalArgumentException("Missing caller UID");
         return uid / 100000;
