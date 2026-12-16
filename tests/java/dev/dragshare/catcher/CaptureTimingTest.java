@@ -10,6 +10,7 @@ public final class CaptureTimingTest {
         testImmediateShadowAndDimPolicy();
         testImageMagicSniffing();
         testEncodedImageSelection();
+        testAnimatedSourceLookup();
         System.out.println("CaptureTimingTest PASSED");
     }
 
@@ -213,6 +214,30 @@ public final class CaptureTimingTest {
                 "empty source rejected");
         assertTrue(CaptureTiming.preferEncodedImage(70000, 70000, 1, 0, 0),
                 "pixel count must not overflow an int");
+    }
+
+    private static void testAnimatedSourceLookup() {
+        assertTrue(CaptureTiming.shouldProbeEncodedSource(true, false, false, false),
+                "static thumbnail descriptor still needs an animated original lookup");
+        assertTrue(!CaptureTiming.shouldProbeEncodedSource(true, false, false, true),
+                "verified animated descriptor is already the original");
+        assertTrue(!CaptureTiming.shouldProbeEncodedSource(true, true, false, false),
+                "do not collect a second hint for the same extraction");
+        assertTrue(!CaptureTiming.shouldProbeEncodedSource(true, false, true, false),
+                "explicit animated source path needs no second lookup");
+        assertTrue(!CaptureTiming.shouldProbeEncodedSource(false, false, false, false),
+                "text and unrelated views must not trigger source probing");
+        String md5 = "0123456789abcdef0123456789abcdef";
+        assertEquals(md5, CaptureTiming.imageSourceHash(md5.toUpperCase()),
+                "getter-returned uppercase MD5 is normalized");
+        assertEquals(md5, CaptureTiming.imageSourceHash("file:/emoji/" + md5 + ".gif"),
+                "hash-named GIF path provides a lookup key");
+        assertEquals(md5, CaptureTiming.imageSourceHash("content://emoji/" + md5 + ".webp?v=1"),
+                "provider source supports hashed leaf names");
+        assertNull(CaptureTiming.imageSourceHash("prefix" + md5), "reject embedded hashes");
+        assertNull(CaptureTiming.imageSourceHash(md5 + ".png"), "do not derive animation from thumbnails");
+        assertNull(CaptureTiming.imageSourceHash("0123456789abcdef0123456789abcdeg"), "reject non-hex");
+        assertNull(CaptureTiming.imageSourceHash(null), "null source");
     }
 
     private static void assertTrue(boolean cond, String msg) {

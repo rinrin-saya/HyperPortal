@@ -212,6 +212,32 @@ public final class CaptureTiming {
                 || "application/octet-stream".equals(existingNameMime));
     }
 
+    /** Static descriptors and filenames may point to GIF thumbnails, not originals. */
+    public static boolean shouldProbeEncodedSource(boolean imageView, boolean hasHint,
+            boolean hasSourcePath, boolean animatedDescriptor) {
+        return imageView && !hasHint && !hasSourcePath && !animatedDescriptor;
+    }
+
+    /** Extract an exact content hash from a getter value or a source's leaf filename. */
+    public static String imageSourceHash(String source) {
+        if (source == null || source.length() > 512) return null;
+        int query = source.indexOf('?');
+        String name = query < 0 ? source : source.substring(0, query);
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        if (lower.endsWith(".gif") || lower.endsWith(".webp")) {
+            name = name.substring(0, name.lastIndexOf('.'));
+        }
+        if (name.length() != 32) return null;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F'))) return null;
+        }
+        return name.toLowerCase(java.util.Locale.ROOT);
+    }
+
     /** Rank encoded sources of the same touched image without decoding their pixels. */
     public static boolean preferEncodedImage(int width, int height, long bytes,
             long bestPixels, long bestBytes) {
