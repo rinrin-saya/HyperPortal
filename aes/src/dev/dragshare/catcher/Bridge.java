@@ -3184,7 +3184,6 @@ public final class Bridge {
                     Bundle b = new Bundle();
                     b.putParcelable("viewBitmap", toSoftwareBitmap(viewerBitmap));
                     b.putInt("catchType", 2);
-                    attachTelegramEncodedSource(view, b);
                     PortalLog.i(TAG, "telegram hit viewer photo " + viewerBitmap.getWidth() + "x" + viewerBitmap.getHeight());
                     return b;
                 }
@@ -3205,7 +3204,6 @@ public final class Bridge {
                     Bundle b = new Bundle();
                     b.putParcelable("viewBitmap", toSoftwareBitmap(bmp));
                     b.putInt("catchType", 2);
-                    attachTelegramEncodedSource(view, b);
                     PortalLog.i(TAG, "telegram hit photo (touch on image) " + bmp.getWidth() + "x" + bmp.getHeight());
                     return b;
                 }
@@ -3223,7 +3221,6 @@ public final class Bridge {
                             Bundle b = new Bundle();
                             b.putParcelable("viewBitmap", toSoftwareBitmap(bmp));
                             b.putInt("catchType", 2);
-                            attachTelegramEncodedSource(view, b);
                             PortalLog.i(TAG, "telegram hit photo (touch outside text block) "
                                     + bmp.getWidth() + "x" + bmp.getHeight());
                             return b;
@@ -3249,7 +3246,6 @@ public final class Bridge {
                     Bundle b = new Bundle();
                     b.putParcelable("viewBitmap", toSoftwareBitmap(bmp));
                     b.putInt("catchType", 2);
-                    attachTelegramEncodedSource(view, b);
                     PortalLog.i(TAG, "telegram hit photo " + bmp.getWidth() + "x" + bmp.getHeight());
                     return b;
                 }
@@ -3413,42 +3409,6 @@ public final class Bridge {
             return null;
         }
         return new Rect((int) x, (int) y, (int) (x + w), (int) (y + h));
-    }
-
-    /** Telegram animations retain their original GIF, WebM or MP4 container. */
-    private static void attachTelegramEncodedSource(View view, Bundle bundle) {
-        try {
-            Object receiver = findTelegramImageReceiver(view);
-            Object animation = tryInvokeNoArg(receiver, "getAnimation");
-            Object path = tryInvokeNoArg(animation, "getFilePath");
-            // Older Telegram builds expose the decoder source as a field only.
-            if (!(path instanceof File) && animation != null) {
-                try { path = getField(animation, "path"); } catch (Throwable ignored) { }
-            }
-            if (path instanceof String) path = fileFromString((String) path);
-            if (!(path instanceof File)) {
-                PortalLog.i(TAG, "Telegram encoded source missing receiver="
-                        + (receiver == null ? "null" : receiver.getClass().getName())
-                        + " decoder=" + (animation == null ? "null" : animation.getClass().getName()));
-                return;
-            }
-            File file = (File) path;
-            ParcelFileDescriptor pfd = openPfd(view.getContext(), null, file);
-            if (pfd == null) return;
-            String mime = CaptureTiming.detectAnimationMimeFromMagic(readHead(pfd, 4096));
-            if (mime == null) {
-                PortalLog.i(TAG, "Telegram encoded container unsupported bytes=" + pfd.getStatSize());
-                pfd.close(); return;
-            }
-            bundle.putParcelable("filePfd", pfd);
-            bundle.putString("fileName", "telegram_animation_" + SystemClock.uptimeMillis() + "_" + sStagingSeq.incrementAndGet()
-                    + suffixForMimeOrName(mime, null, ".bin"));
-            bundle.putString("mimeType", mime);
-            bundle.putBoolean("encodedAnimation", true);
-            PortalLog.i(TAG, "Telegram encoded animation mime=" + mime + " bytes=" + pfd.getStatSize());
-        } catch (Throwable failure) {
-            PortalLog.w(TAG, "Telegram encoded source unavailable", failure);
-        }
     }
 
     private static Object findTelegramImageReceiver(View view) {
@@ -8645,8 +8605,7 @@ public final class Bridge {
         return CaptureTiming.shouldProbeEncodedSource(
                 shouldProbeAnimated(view), result.getInt("animatedHintId", 0) > 0,
                 !TextUtils.isEmpty(result.getString("animatedSourcePath")),
-                result.getBoolean("encodedAnimation", false)
-                        || (pfd != null && isAnimatedDescriptor(pfd)));
+                pfd != null && isAnimatedDescriptor(pfd));
     }
 
     /**
@@ -8690,7 +8649,7 @@ public final class Bridge {
                 return viewName.contains("Emoji") || viewName.contains("Sticker")
                         || viewName.contains("Emoticon");
             }
-            return isImageLikeView(view) || view.getClass().getName().contains("ChatMessageCell");
+            return false;
         } catch (Throwable ignored) {
             return false;
         }
@@ -8707,8 +8666,7 @@ public final class Bridge {
             "getBigMsgUrl", "getRawMsgUrl", "getMd5", "getMD5", "getEmojiInfo",
             "getEmoji", "getFullPath", "getOriginalAbsolutePath", "getThumbAbsolutePath",
             "getEmoticon", "getEmoticonInfo", "getElements", "getElement", "getMd5Bytes",
-            "getLocalFilePath", "getFile", "getAbsolutePath", "getAnimation",
-            "getImageReceiver", "getPhotoImage", "getAnimatedDrawable", "getCurrentImage"
+            "getLocalFilePath", "getFile", "getAbsolutePath"
     };
 
     private static final class AnimatedClassPlan {
@@ -8747,8 +8705,6 @@ public final class Bridge {
                     if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
                     Class<?> ft = field.getType();
                     if (ft.isPrimitive() && !ft.isArray()) continue;
-                    if (cursor.getName().startsWith("android.")
-                            || cursor.getName().startsWith("androidx.")) continue;
                     field.setAccessible(true);
                     fields.add(field);
                 }
@@ -8757,9 +8713,6 @@ public final class Bridge {
             }
             cursor = cursor.getSuperclass();
         }
-        fields.sort((left, right) -> Integer.compare(
-                CaptureTiming.imageSourceFieldPriority(left.getName()),
-                CaptureTiming.imageSourceFieldPriority(right.getName())));
         AnimatedClassPlan plan = new AnimatedClassPlan(
                 methods.toArray(new Method[0]), fields.toArray(new Field[0]));
         synchronized (sAnimatedClassPlanCache) {
@@ -9538,8 +9491,6 @@ public final class Bridge {
         if (lowerMime.contains("heic")) return ".heic";
         if (lowerMime.contains("heif")) return ".heif";
         if (lowerMime.contains("avif")) return ".avif";
-        if ("video/mp4".equals(lowerMime)) return ".mp4";
-        if ("video/webm".equals(lowerMime)) return ".webm";
         if (name != null) {
             int dot = name.lastIndexOf('.');
             if (dot > 0 && dot < name.length() - 1) {
@@ -9578,7 +9529,7 @@ public final class Bridge {
         String tentativeMime = sourceMime;
         if (likelyAnimated) {
             defaultExt = ".gif";
-            tentativeMime = animatedOriginal && sourceMime != null ? sourceMime : "image/gif";
+            tentativeMime = "image/gif";
         } else if (dragBitmap != null && (filePfd == null || preferPngForGif)
                 && (externalUri == null || isPortalUri(externalUri))) {
             defaultExt = ".png";
@@ -10324,12 +10275,9 @@ public final class Bridge {
         // is a real animated file (GIF87a/GIF89a, QQ's mangled sticker GIF, animated
         // WebP) we forward it byte-for-byte and keep the bitmap for the drag shadow only.
         boolean animatedOriginal = filePfd instanceof ParcelFileDescriptor
-                && (isAnimatedDescriptor((ParcelFileDescriptor) filePfd)
-                    || payload.getBoolean("encodedAnimation", false));
+                && isAnimatedDescriptor((ParcelFileDescriptor) filePfd);
         if (animatedOriginal) {
-            String encodedMime = CaptureTiming.detectAnimationMimeFromMagic(
-                    readHead((ParcelFileDescriptor) filePfd, 4096));
-            if (encodedMime != null) imageMimeType = encodedMime;
+            imageMimeType = sniffMimeByMagic((ParcelFileDescriptor) filePfd);
             PortalLog.i(TAG, "animated source detected, forwarding original bytes"
                     + " (was mime=" + lowerSourceMime + ")");
         }
