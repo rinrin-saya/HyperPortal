@@ -120,7 +120,7 @@ public final class PortalTargetLauncher {
         }
     }
 
-    static boolean shouldUseFreeform(boolean requested, boolean installedInOtherUser) {
+    public static boolean shouldUseFreeform(boolean requested, boolean installedInOtherUser) {
         return requested && !installedInOtherUser;
     }
 
