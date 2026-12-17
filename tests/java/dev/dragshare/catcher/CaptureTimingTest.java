@@ -298,7 +298,7 @@ public final class CaptureTimingTest {
 
     private static void testWebmAnimationHeader() {
         // EBML header: EBMLVersion=1, DocType=webm, DocTypeVersion=4.
-        byte[] webm = new byte[]{0x1a,0x45,(byte)0xdf,(byte)0xa3,(byte)0x8e,
+        byte[] webm = new byte[]{0x1a,0x45,(byte)0xdf,(byte)0xa3,(byte)0x8f,
                 0x42,(byte)0x86,(byte)0x81,1, 0x42,(byte)0x82,(byte)0x84,'w','e','b','m',
                 0x42,(byte)0x87,(byte)0x81,4};
         assertEquals("video/webm", CaptureTiming.detectAnimationMimeFromMagic(webm),
