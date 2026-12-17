@@ -1517,12 +1517,16 @@ public final class PortalSystemUiModule {
                     return;
                 }
 
-                // Target actions run on the background executor. Build vendor options
-                // here, before media preparation posts its callback to the main thread.
-                final Bundle targetOptions = payload.targetFreeform
+                // Target actions run on the background executor. Avoid freeform options
+                // when the OS must let the user choose between app-user instances.
+                final boolean hasOtherUserCopy = payload.targetFreeform
+                        && PortalTargetLauncher.hasPackageInOtherUser(ctx, entry.packageName);
+                final boolean requestFreeform = PortalTargetLauncher.shouldUseFreeform(
+                        payload.targetFreeform, hasOtherUserCopy);
+                final Bundle targetOptions = requestFreeform
                         ? PortalTargetLauncher.createOptions(ctx, entry.packageName) : null;
                 if (!ShareTargetEntry.ACTION_SEND.equals(entry.action)) {
-                    dispatchRuleAction(ctx, entry, text, targetOptions, payload.targetFreeform);
+                    dispatchRuleAction(ctx, entry, text, targetOptions, requestFreeform);
                     return;
                 }
 
@@ -1534,7 +1538,7 @@ public final class PortalSystemUiModule {
                             return;
                         }
                         dispatchImageShare(ctx, entry.packageName, entry.activityName,
-                                shareUri, text, resolvedMime, targetOptions, payload.targetFreeform);
+                                shareUri, text, resolvedMime, targetOptions, requestFreeform);
                         toast("已发送至 " + entry.label);
                     });
                     return;
@@ -1549,7 +1553,7 @@ public final class PortalSystemUiModule {
                     share.setType("text/plain");
                     share.putExtra(Intent.EXTRA_TEXT, text);
                     try {
-                        startTargetActivity(ctx, share, targetOptions, payload.targetFreeform);
+                        startTargetActivity(ctx, share, targetOptions, requestFreeform);
                         toast("已发送至 " + entry.label);
                     } catch (Throwable t) {
                         PortalLog.w(TAG, "text share failed target=" + entry.packageName, t);
@@ -1558,7 +1562,7 @@ public final class PortalSystemUiModule {
                                     .getLaunchIntentForPackage(entry.packageName);
                             if (launchIntent != null) {
                                 startTargetActivity(ctx, launchIntent.addFlags(
-                                        Intent.FLAG_ACTIVITY_NEW_TASK), targetOptions, payload.targetFreeform);
+                                        Intent.FLAG_ACTIVITY_NEW_TASK), targetOptions, requestFreeform);
                             }
                         } catch (Throwable ignored) {
                         }
