@@ -39,13 +39,11 @@ public final class PortalTargetLauncher {
                         Context.class, String.class, boolean.class);
                 options = factory.invoke(null, context, targetPackage, true);
             }
-            // A null result is the OS declining this target. Respect it.
+            // MIUI can encode its scaled freeform request in vendor options that
+            // do not expose WINDOWING_MODE_FREEFORM through the public getter.
+            // The vendor factory's nonnull result is the authoritative acceptance.
             if (options instanceof ActivityOptions) {
-                Object mode = ActivityOptions.class.getMethod("getLaunchWindowingMode")
-                        .invoke(options);
-                if (Integer.valueOf(WINDOWING_MODE_FREEFORM).equals(mode)) {
-                    return ((ActivityOptions) options).toBundle();
-                }
+                return ((ActivityOptions) options).toBundle();
             }
             return null;
         } catch (ClassNotFoundException | NoSuchMethodException unavailable) {
