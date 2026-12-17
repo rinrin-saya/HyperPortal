@@ -13,6 +13,7 @@ public final class CaptureTimingTest {
         testAnimatedSourceLookup();
         testStickerMetadata();
         testEncodedAnimationContainers();
+        testWebmAnimationHeader();
         System.out.println("CaptureTimingTest PASSED");
     }
 
@@ -293,6 +294,30 @@ public final class CaptureTimingTest {
         assertTrue(CaptureTiming.imageSourceFieldPriority("photoImage")
                 < CaptureTiming.imageSourceFieldPriority("layoutHelper"),
                 "Telegram image receiver precedes layout state");
+    }
+
+    private static void testWebmAnimationHeader() {
+        // EBML header: EBMLVersion=1, DocType=webm, DocTypeVersion=4.
+        byte[] webm = new byte[]{0x1a,0x45,(byte)0xdf,(byte)0xa3,(byte)0x8e,
+                0x42,(byte)0x86,(byte)0x81,1, 0x42,(byte)0x82,(byte)0x84,'w','e','b','m',
+                0x42,(byte)0x87,(byte)0x81,4};
+        assertEquals("video/webm", CaptureTiming.detectAnimationMimeFromMagic(webm),
+                "WebM decoder source must survive instead of becoming a PNG frame");
+        for (int n = 0; n < webm.length; n++) {
+            assertNull(CaptureTiming.detectAnimationMimeFromMagic(java.util.Arrays.copyOf(webm, n)),
+                    "truncated EBML header rejected at " + n);
+        }
+        byte[] mkv = new byte[]{0x1a,0x45,(byte)0xdf,(byte)0xa3,(byte)0x8b,
+                0x42,(byte)0x82,(byte)0x88,'m','a','t','r','o','s','k','a'};
+        assertNull(CaptureTiming.detectAnimationMimeFromMagic(mkv), "Matroska is not WebM");
+        assertNull(CaptureTiming.detectAnimationMimeFromMagic(new byte[]{0x1a,0x45,(byte)0xdf,
+                (byte)0xa3,(byte)0x84,'w','e','b','m'}), "text alone is not DocType");
+        byte[] malformed = webm.clone();
+        malformed[11] = (byte)0xff;
+        assertNull(CaptureTiming.detectAnimationMimeFromMagic(malformed), "oversized element rejected");
+        malformed = webm.clone();
+        malformed[4] = 0;
+        assertNull(CaptureTiming.detectAnimationMimeFromMagic(malformed), "invalid size vint rejected");
     }
 
     private static void assertTrue(boolean cond, String msg) {

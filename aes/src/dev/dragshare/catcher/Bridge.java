@@ -3415,18 +3415,31 @@ public final class Bridge {
         return new Rect((int) x, (int) y, (int) (x + w), (int) (y + h));
     }
 
-    /** Telegram's GIF UI can play a GIF or an MP4 through AnimatedFileDrawable. */
+    /** Telegram animations retain their original GIF, WebM or MP4 container. */
     private static void attachTelegramEncodedSource(View view, Bundle bundle) {
         try {
             Object receiver = findTelegramImageReceiver(view);
             Object animation = tryInvokeNoArg(receiver, "getAnimation");
             Object path = tryInvokeNoArg(animation, "getFilePath");
-            if (!(path instanceof File)) return;
+            // Older Telegram builds expose the decoder source as a field only.
+            if (!(path instanceof File) && animation != null) {
+                try { path = getField(animation, "path"); } catch (Throwable ignored) { }
+            }
+            if (path instanceof String) path = fileFromString((String) path);
+            if (!(path instanceof File)) {
+                PortalLog.i(TAG, "Telegram encoded source missing receiver="
+                        + (receiver == null ? "null" : receiver.getClass().getName())
+                        + " decoder=" + (animation == null ? "null" : animation.getClass().getName()));
+                return;
+            }
             File file = (File) path;
             ParcelFileDescriptor pfd = openPfd(view.getContext(), null, file);
             if (pfd == null) return;
-            String mime = CaptureTiming.detectAnimationMimeFromMagic(readHead(pfd, 32));
-            if (mime == null) { pfd.close(); return; }
+            String mime = CaptureTiming.detectAnimationMimeFromMagic(readHead(pfd, 4096));
+            if (mime == null) {
+                PortalLog.i(TAG, "Telegram encoded container unsupported bytes=" + pfd.getStatSize());
+                pfd.close(); return;
+            }
             bundle.putParcelable("filePfd", pfd);
             bundle.putString("fileName", "telegram_animation_" + SystemClock.uptimeMillis() + "_" + sStagingSeq.incrementAndGet()
                     + suffixForMimeOrName(mime, null, ".bin"));
@@ -10315,7 +10328,7 @@ public final class Bridge {
                     || payload.getBoolean("encodedAnimation", false));
         if (animatedOriginal) {
             String encodedMime = CaptureTiming.detectAnimationMimeFromMagic(
-                    readHead((ParcelFileDescriptor) filePfd, 32));
+                    readHead((ParcelFileDescriptor) filePfd, 4096));
             if (encodedMime != null) imageMimeType = encodedMime;
             PortalLog.i(TAG, "animated source detected, forwarding original bytes"
                     + " (was mime=" + lowerSourceMime + ")");

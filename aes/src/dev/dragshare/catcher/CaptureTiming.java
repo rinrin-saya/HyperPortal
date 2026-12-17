@@ -289,6 +289,7 @@ public final class CaptureTiming {
     /** Only animation containers supported by the source decoder, never HEIF/AVIF ftyp. */
     public static String detectAnimationMimeFromMagic(byte[] head) {
         if (head == null) return null;
+        if (isWebmHeader(head)) return "video/webm";
         String image = detectImageMimeFromMagic(head, head.length);
         if ("image/gif".equals(image) || "image/webp".equals(image)) return image;
         if (head.length >= 12 && head[4] == 'f' && head[5] == 't'
@@ -298,6 +299,38 @@ public final class CaptureTiming {
                     || brand.equals("mp42") || brand.equals("avc1")) return "video/mp4";
         }
         return null;
+    }
+
+    /** Parse only the bounded EBML header and its DocType, not arbitrary payload text. */
+    private static boolean isWebmHeader(byte[] head) {
+        if (head.length < 5 || (head[0] & 255) != 0x1a || (head[1] & 255) != 0x45
+                || (head[2] & 255) != 0xdf || (head[3] & 255) != 0xa3) return false;
+        int[] offset = {4};
+        long size = ebmlValue(head, offset, false);
+        if (size < 0 || size > 4096 || size > head.length - offset[0]) return false;
+        int end = offset[0] + (int) size;
+        while (offset[0] < end) {
+            long id = ebmlValue(head, offset, true);
+            long length = ebmlValue(head, offset, false);
+            if (id < 0 || length < 0 || offset[0] > end || length > end - offset[0]) return false;
+            if (id == 0x4282) {
+                return length == 4 && head[offset[0]] == 'w' && head[offset[0] + 1] == 'e'
+                        && head[offset[0] + 2] == 'b' && head[offset[0] + 3] == 'm';
+            }
+            offset[0] += (int) length;
+        }
+        return false;
+    }
+
+    private static long ebmlValue(byte[] data, int[] offset, boolean keepMarker) {
+        if (offset[0] >= data.length) return -1;
+        int first = data[offset[0]++] & 255;
+        int marker = 128, width = 1;
+        while (marker != 0 && (first & marker) == 0) { marker >>>= 1; width++; }
+        if (marker == 0 || width > (keepMarker ? 4 : 8) || width - 1 > data.length - offset[0]) return -1;
+        long value = keepMarker ? first : first & (marker - 1);
+        for (int i = 1; i < width; i++) value = (value << 8) | (data[offset[0]++] & 255);
+        return value;
     }
 
     /** Visit media state before listeners, layout helpers and unrelated app bookkeeping. */
