@@ -1517,12 +1517,10 @@ public final class PortalSystemUiModule {
                     return;
                 }
 
-                // Target actions run on the background executor. Avoid freeform options
-                // when the OS must let the user choose between app-user instances.
-                final boolean hasOtherUserCopy = payload.targetFreeform
-                        && PortalTargetLauncher.hasPackageInOtherUser(ctx, entry.packageName);
+                // The user opted into freeform for this target. Let MIUI apply the
+                // same options to its original/dual-app chooser and the selected app.
                 final boolean requestFreeform = PortalTargetLauncher.shouldUseFreeform(
-                        payload.targetFreeform, hasOtherUserCopy);
+                        payload.targetFreeform);
                 final Bundle targetOptions = requestFreeform
                         ? PortalTargetLauncher.createOptions(ctx, entry.packageName) : null;
                 if (!ShareTargetEntry.ACTION_SEND.equals(entry.action)) {

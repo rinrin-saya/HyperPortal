@@ -4,7 +4,6 @@ package com.github.leaf.hyperportal.util;
 import org.junit.Test;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.Assert.*;
@@ -59,24 +58,8 @@ public class PortalTargetLauncherTest {
         }
     }
 
-    @Test public void dualAppTargetBypassesFreeformOnlyWhenRequested() {
-        assertTrue(PortalTargetLauncher.shouldUseFreeform(true, false));
-        assertFalse(PortalTargetLauncher.shouldUseFreeform(true, true));
-        assertFalse(PortalTargetLauncher.shouldUseFreeform(false, false));
-    }
-
-    @Test public void secondaryUserDetectionFindsCloneAndIgnoresOwner() throws Exception {
-        List<Integer> queried = new ArrayList<>();
-        boolean hasClone = PortalTargetLauncher.hasPackageInOtherUser(0, Arrays.asList(0, 999), userId -> {
-            queried.add(userId);
-            return userId == 999;
-        });
-        assertTrue(hasClone);
-        assertEquals(Arrays.asList(999), queried);
-    }
-
-    @Test public void ownerOnlyTargetKeepsNormalFreeformEligibility() throws Exception {
-        assertFalse(PortalTargetLauncher.hasPackageInOtherUser(0, Arrays.asList(0), userId -> true));
-        assertTrue(PortalTargetLauncher.shouldUseFreeform(true, false));
+    @Test public void settingAppliesFreeformToEveryTargetIncludingDualAppChooser() {
+        assertTrue(PortalTargetLauncher.shouldUseFreeform(true));
+        assertFalse(PortalTargetLauncher.shouldUseFreeform(false));
     }
 }
