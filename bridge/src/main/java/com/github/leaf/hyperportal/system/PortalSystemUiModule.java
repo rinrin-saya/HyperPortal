@@ -75,6 +75,7 @@ import com.github.leaf.hyperportal.transferdock.TransferDockItem;
 import com.github.leaf.hyperportal.transferdock.TransferDockManager;
 import com.github.leaf.hyperportal.transferdock.TransferDockNativeIsland;
 import com.github.leaf.hyperportal.util.QrCodeScanner;
+import com.github.leaf.hyperportal.util.PortalTargetLauncher;
 import com.github.leaf.hyperportal.util.BoundedBitmapDecoder;
 import com.github.leaf.hyperportal.transferdock.TransferDockIo;
 import com.github.leaf.hyperportal.view.ColorOSDockBar;
@@ -103,6 +104,8 @@ import static com.github.leaf.hyperportal.data.HyperPortalPreferences.KEY_LONG_P
 import static com.github.leaf.hyperportal.data.HyperPortalPreferences.DEFAULT_ISLAND_HOVER_DURATION;
 import static com.github.leaf.hyperportal.data.HyperPortalPreferences.KEY_ISLAND_HOVER_DURATION;
 import static com.github.leaf.hyperportal.data.HyperPortalPreferences.normalizeIslandHoverDuration;
+import static com.github.leaf.hyperportal.data.HyperPortalPreferences.KEY_TARGET_FREEFORM;
+import static com.github.leaf.hyperportal.data.HyperPortalPreferences.DEFAULT_TARGET_FREEFORM;
 
 /**
  * SystemUI Injection Module for HyperPortal.
@@ -850,6 +853,8 @@ public final class PortalSystemUiModule {
             bundle.putBoolean(KEY_DRAG_GLOW_ENABLED,
                     prefs.getBoolean(KEY_DRAG_GLOW_ENABLED, DEFAULT_DRAG_GLOW_ENABLED));
             bundle.putBoolean("transfer_dock_island", prefs.getBoolean("transfer_dock_island", false));
+            bundle.putBoolean(KEY_TARGET_FREEFORM,
+                    prefs.getBoolean(KEY_TARGET_FREEFORM, DEFAULT_TARGET_FREEFORM));
             bundle.putInt("trigger_threshold", prefs.getInt("trigger_threshold", 76));
             bundle.putString("trigger_position", prefs.getString("trigger_position", "bottom"));
             bundle.putInt(KEY_ISLAND_HOVER_DURATION, normalizeIslandHoverDuration(
@@ -1022,6 +1027,8 @@ public final class PortalSystemUiModule {
         private TransferDockIslandController mTransferDockIsland;
         private boolean mUseTransferDockIsland;
         private boolean mTransferDockModeReceived;
+        private boolean mTargetFreeform = DEFAULT_TARGET_FREEFORM;
+        private boolean mTargetFreeformConfigReceived;
 
         // Cold-boot safety. The overlay used to build its target list (three
         // PackageManager queries plus an icon decode per share activity) and
@@ -1213,6 +1220,10 @@ public final class PortalSystemUiModule {
                     editor.putBoolean(KEY_DRAG_GLOW_ENABLED,
                             bundle.getBoolean(KEY_DRAG_GLOW_ENABLED, DEFAULT_DRAG_GLOW_ENABLED));
                 }
+                if (bundle.containsKey(KEY_TARGET_FREEFORM)) {
+                    editor.putBoolean(KEY_TARGET_FREEFORM,
+                            bundle.getBoolean(KEY_TARGET_FREEFORM, DEFAULT_TARGET_FREEFORM));
+                }
                 if (bundle.containsKey("transfer_dock_island")) {
                     editor.putBoolean("transfer_dock_island", bundle.getBoolean("transfer_dock_island"));
                 }
@@ -1306,6 +1317,9 @@ public final class PortalSystemUiModule {
                 return;
             }
             mConfigLoaded = true;
+            if (!mTargetFreeformConfigReceived) {
+                mTargetFreeform = result.getBoolean(KEY_TARGET_FREEFORM, DEFAULT_TARGET_FREEFORM);
+            }
             if (!mLogLevelConfigReceived) {
                 PortalLog.setLevel(result.getInt(PortalLog.KEY_LOG_LEVEL, PortalLog.DEFAULT_LEVEL));
             }
@@ -1503,8 +1517,12 @@ public final class PortalSystemUiModule {
                     return;
                 }
 
+                // Target actions run on the background executor. Build vendor options
+                // here, before media preparation posts its callback to the main thread.
+                final Bundle targetOptions = payload.targetFreeform
+                        ? PortalTargetLauncher.createOptions(ctx, entry.packageName) : null;
                 if (!ShareTargetEntry.ACTION_SEND.equals(entry.action)) {
-                    dispatchRuleAction(ctx, entry, text);
+                    dispatchRuleAction(ctx, entry, text, targetOptions, payload.targetFreeform);
                     return;
                 }
 
@@ -1516,7 +1534,7 @@ public final class PortalSystemUiModule {
                             return;
                         }
                         dispatchImageShare(ctx, entry.packageName, entry.activityName,
-                                shareUri, text, resolvedMime);
+                                shareUri, text, resolvedMime, targetOptions, payload.targetFreeform);
                         toast("已发送至 " + entry.label);
                     });
                     return;
@@ -1531,7 +1549,7 @@ public final class PortalSystemUiModule {
                     share.setType("text/plain");
                     share.putExtra(Intent.EXTRA_TEXT, text);
                     try {
-                        ctx.startActivity(share);
+                        startTargetActivity(ctx, share, targetOptions, payload.targetFreeform);
                         toast("已发送至 " + entry.label);
                     } catch (Throwable t) {
                         PortalLog.w(TAG, "text share failed target=" + entry.packageName, t);
@@ -1539,8 +1557,8 @@ public final class PortalSystemUiModule {
                             Intent launchIntent = ctx.getPackageManager()
                                     .getLaunchIntentForPackage(entry.packageName);
                             if (launchIntent != null) {
-                                ctx.startActivity(launchIntent.addFlags(
-                                        Intent.FLAG_ACTIVITY_NEW_TASK));
+                                startTargetActivity(ctx, launchIntent.addFlags(
+                                        Intent.FLAG_ACTIVITY_NEW_TASK), targetOptions, payload.targetFreeform);
                             }
                         } catch (Throwable ignored) {
                         }
@@ -1549,11 +1567,17 @@ public final class PortalSystemUiModule {
             };
         }
 
+        private void startTargetActivity(Context ctx, Intent intent, Bundle options, boolean requestedFreeform) {
+            boolean windowed = PortalTargetLauncher.start(ctx, intent, options);
+            if (requestedFreeform && !windowed) toast("小窗不可用，已普通打开");
+        }
+
         /**
          * Starts a target that is not a normal ACTION_SEND share activity:
          * map deeplinks, browser URL opens, dialer, SMS and mail clients.
          */
-        private void dispatchRuleAction(Context ctx, ShareTargetEntry entry, String text) {
+        private void dispatchRuleAction(Context ctx, ShareTargetEntry entry, String text,
+                                        Bundle targetOptions, boolean requestedFreeform) {
             try {
                 String action = entry.action == null ? ShareTargetEntry.ACTION_SEND : entry.action;
                 if (ShareTargetEntry.ACTION_VIEW.equals(action)) {
@@ -1574,7 +1598,7 @@ public final class PortalSystemUiModule {
                     if (!TextUtils.isEmpty(entry.packageName)) {
                         view.setPackage(entry.packageName);
                     }
-                    ctx.startActivity(view);
+                    startTargetActivity(ctx, view, targetOptions, requestedFreeform);
                     toast("已打开 " + entry.label);
                     return;
                 }
@@ -1589,7 +1613,7 @@ public final class PortalSystemUiModule {
                     if (!TextUtils.isEmpty(entry.packageName)) {
                         dial.setPackage(entry.packageName);
                     }
-                    ctx.startActivity(dial);
+                    startTargetActivity(ctx, dial, targetOptions, requestedFreeform);
                     return;
                 }
                 if (ShareTargetEntry.ACTION_SMS.equals(action)) {
@@ -1604,7 +1628,7 @@ public final class PortalSystemUiModule {
                     if (!TextUtils.isEmpty(entry.packageName)) {
                         sms.setPackage(entry.packageName);
                     }
-                    ctx.startActivity(sms);
+                    startTargetActivity(ctx, sms, targetOptions, requestedFreeform);
                     return;
                 }
                 if (ShareTargetEntry.ACTION_MAIL.equals(action)) {
@@ -1614,14 +1638,14 @@ public final class PortalSystemUiModule {
                     if (!TextUtils.isEmpty(entry.packageName)) {
                         mail.setPackage(entry.packageName);
                     }
-                    ctx.startActivity(mail);
+                    startTargetActivity(ctx, mail, targetOptions, requestedFreeform);
                     return;
                 }
                 if (ShareTargetEntry.ACTION_SEARCH.equals(action)) {
                     Intent search = new Intent(Intent.ACTION_WEB_SEARCH);
                     search.putExtra(SearchManager.QUERY, text == null ? "" : text);
                     search.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    ctx.startActivity(search);
+                    startTargetActivity(ctx, search, targetOptions, requestedFreeform);
                     return;
                 }
                 toast("无法打开 " + entry.label);
@@ -1882,7 +1906,7 @@ public final class PortalSystemUiModule {
             if (uri == null && !mHasPreviewBitmap && mBitmap == null && TextUtils.isEmpty(text)) return false;
             final String mime = !TextUtils.isEmpty(mImageMime) ? mImageMime : clip.getDescription().getMimeType(0);
             final DropPayload payload = new DropPayload(text, mBitmap, mPreviewBytes, uri, mime, mImageFileName,
-                    x, y, mGallerySavedThisDrag);
+                    x, y, mGallerySavedThisDrag, mTargetFreeform);
             return dispatchTarget(target, payload);
         }
 
@@ -2288,7 +2312,8 @@ public final class PortalSystemUiModule {
         }
 
         private void dispatchImageShare(Context ctx, String targetPkg,
-                                        String targetActivity, Uri uri, String text, String imageMime) {
+                                        String targetActivity, Uri uri, String text, String imageMime,
+                                        Bundle targetOptions, boolean requestedFreeform) {
             try {
                 if (uri != null && SYSUI_PROVIDER_AUTHORITY.equals(uri.getAuthority())) {
                     String mime = !TextUtils.isEmpty(imageMime) ? imageMime : "image/*";
@@ -2307,7 +2332,7 @@ public final class PortalSystemUiModule {
                     if (!TextUtils.isEmpty(targetActivity)) {
                         share.setComponent(new ComponentName(targetPkg, targetActivity));
                         try {
-                            ctx.startActivity(share);
+                            startTargetActivity(ctx, share, targetOptions, requestedFreeform);
                             PortalLog.i(TAG, "dispatchImageShare direct component=" + targetPkg + "/" + targetActivity
                                     + " uri=" + uri + " mime=" + mime);
                             return;
@@ -2317,7 +2342,7 @@ public final class PortalSystemUiModule {
                         }
                     }
                     share.setPackage(targetPkg);
-                    ctx.startActivity(share);
+                    startTargetActivity(ctx, share, targetOptions, requestedFreeform);
                     PortalLog.i(TAG, "dispatchImageShare direct target=" + targetPkg
                             + " uri=" + uri + " mime=" + mime);
                     return;
@@ -2331,6 +2356,10 @@ public final class PortalSystemUiModule {
                 proxy.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
                 proxy.addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
                 proxy.putExtra(PortalShareContract.EXTRA_TARGET_PACKAGE, targetPkg);
+                proxy.putExtra(PortalShareContract.EXTRA_TARGET_FREEFORM, requestedFreeform);
+                if (targetOptions != null) {
+                    proxy.putExtra(PortalShareContract.EXTRA_TARGET_OPTIONS, targetOptions);
+                }
                 if (!TextUtils.isEmpty(targetActivity)) {
                     proxy.putExtra(PortalShareContract.EXTRA_TARGET_ACTIVITY, targetActivity);
                 }
@@ -2838,6 +2867,10 @@ public final class PortalSystemUiModule {
          * is never stale for more than one broadcast. No provider call.
          */
         private void applyConfigBroadcast(Intent intent) {
+            if (intent.hasExtra(KEY_TARGET_FREEFORM)) {
+                mTargetFreeformConfigReceived = true;
+                mTargetFreeform = intent.getBooleanExtra(KEY_TARGET_FREEFORM, DEFAULT_TARGET_FREEFORM);
+            }
             if (intent.hasExtra(PortalLog.KEY_LOG_LEVEL)) {
                 mLogLevelConfigReceived = true;
                 PortalLog.setLevel(intent.getIntExtra(PortalLog.KEY_LOG_LEVEL, PortalLog.DEFAULT_LEVEL));
@@ -3454,10 +3487,12 @@ public final class PortalSystemUiModule {
         final byte[] previewBytes;
         final Uri uri;
         final float x, y;
+        final boolean targetFreeform;
         final java.util.concurrent.atomic.AtomicBoolean gallerySaved;
 
         DropPayload(String text, Bitmap bitmap, byte[] previewBytes, Uri uri, String mime, String fileName,
-                    float x, float y, java.util.concurrent.atomic.AtomicBoolean gallerySaved) {
+                    float x, float y, java.util.concurrent.atomic.AtomicBoolean gallerySaved,
+                    boolean targetFreeform) {
             this.text = text;
             this.bitmap = bitmap;
             this.previewBytes = previewBytes;
@@ -3467,6 +3502,7 @@ public final class PortalSystemUiModule {
             this.x = x;
             this.y = y;
             this.gallerySaved = gallerySaved;
+            this.targetFreeform = targetFreeform;
         }
     }
 
