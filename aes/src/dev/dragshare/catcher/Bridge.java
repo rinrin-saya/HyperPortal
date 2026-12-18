@@ -5208,20 +5208,15 @@ public final class Bridge {
     }
 
     /**
-     * QQ's chat row can contain both the wallpaper and message image descendants.
-     * Resolve the topmost acceptable image under the finger instead of taking the
-     * first image anywhere in that row. This also keeps encoded-source probing
-     * attached to the actual message image for GIF stickers.
+     * QQ chat rows can contain wallpaper and message-image descendants. Pick only
+     * the topmost acceptable image actually under the finger, not the first image
+     * encountered in the row.
      */
     private static Bundle extractViewGroupImageAtPoint(ViewGroup group, float rawX, float rawY) {
         View image = findTopImageAtPoint(group, rawX, rawY, 0);
-        if (image == null) {
-            return null;
-        }
+        if (image == null) return null;
         Bitmap bitmap = extractImageBitmap(image);
-        if (bitmap == null) {
-            return null;
-        }
+        if (bitmap == null) return null;
         Bundle result = new Bundle();
         result.putParcelable("viewBitmap", bitmap);
         result.putInt("catchType", 2);
@@ -5231,29 +5226,21 @@ public final class Bridge {
         return result;
     }
 
-    /** Walks only children whose on-screen bounds contain the touch point, front to back. */
+    /** Walk only rendered child bounds containing the touch point, front to back. */
     private static View findTopImageAtPoint(View root, float rawX, float rawY, int depth) {
         if (root == null || depth > 8 || root.getVisibility() != View.VISIBLE
-                || !isRenderedOnScreen(root) || !rectContainsPoint(root, rawX, rawY, 0)) {
-            return null;
-        }
+                || !isRenderedOnScreen(root) || !rectContainsPoint(root, rawX, rawY, 0)) return null;
         if (root instanceof ViewGroup && !isComposeView(root) && !isWebViewLike(root)) {
             ViewGroup group = (ViewGroup) root;
             for (int i = group.getChildCount() - 1; i >= 0; i--) {
                 View child = group.getChildAt(i);
                 if (child == null || child.getVisibility() != View.VISIBLE
                         || isPassthroughOverlay(child) || !isRenderedOnScreen(child)
-                        || !rectContainsPoint(child, rawX, rawY, 0)) {
-                    continue;
-                }
+                        || !rectContainsPoint(child, rawX, rawY, 0)) continue;
                 View hit = findTopImageAtPoint(child, rawX, rawY, depth + 1);
-                if (hit != null) {
-                    return hit;
-                }
+                if (hit != null) return hit;
             }
         }
-        // Do not rasterise a QQ ViewGroup's first child here: it may be a chat
-        // wallpaper. For this fallback, only a leaf image view is a safe result.
         return root instanceof ViewGroup ? null
                 : (isAcceptableImageView(root) ? root : null);
     }
@@ -8575,11 +8562,14 @@ public final class Bridge {
         if (isMangledGif(head, head.length)) {
             return true;
         }
-        return head.length >= 21
+        if (head.length >= 21
                 && head[0] == 0x52 && head[1] == 0x49 && head[2] == 0x46 && head[3] == 0x46
                 && head[8] == 0x57 && head[9] == 0x45 && head[10] == 0x42 && head[11] == 0x50
                 && head[12] == 0x56 && head[13] == 0x50 && head[14] == 0x38 && head[15] == 0x58
-                && (head[20] & 0x02) != 0;           // VP8X flags: ANIMATION
+                && (head[20] & 0x02) != 0) {          // VP8X flags: ANIMATION
+            return true;
+        }
+        return CaptureTiming.isAnimatedHeifSequenceHead(head);   // Douyin sticker_heif (ftyp msf1)
     }
 
     // ---- Finding the animated original behind a view ------------------------------
@@ -8598,11 +8588,14 @@ public final class Bridge {
         if (isMangledGif(head, head.length)) {
             return true;                                   // QQ sticker GIF
         }
-        return head.length >= 21
+        if (head.length >= 21
                 && head[0] == 0x52 && head[1] == 0x49 && head[2] == 0x46 && head[3] == 0x46
                 && head[8] == 0x57 && head[9] == 0x45 && head[10] == 0x42 && head[11] == 0x50
                 && head[12] == 0x56 && head[13] == 0x50 && head[14] == 0x38 && head[15] == 0x58
-                && (head[20] & 0x02) != 0;                 // animated WebP
+                && (head[20] & 0x02) != 0) {               // animated WebP
+            return true;
+        }
+        return CaptureTiming.isAnimatedHeifSequenceHead(head);   // animated HEIF image sequence
     }
 
     private static byte[] readHeadFile(java.io.File file) {
@@ -8678,7 +8671,9 @@ public final class Bridge {
         }
         ParcelFileDescriptor pfd = result.getParcelable("filePfd");
         return CaptureTiming.shouldProbeEncodedSource(
-                shouldProbeAnimated(view), result.getInt("animatedHintId", 0) > 0,
+                shouldProbeAnimated(view),
+                result.getInt("animatedHintId", 0) > 0
+                        || result.getBoolean("animatedProbeAttempted", false),
                 !TextUtils.isEmpty(result.getString("animatedSourcePath")),
                 pfd != null && isAnimatedDescriptor(pfd));
     }
@@ -8724,6 +8719,11 @@ public final class Bridge {
                 return viewName.contains("Emoji") || viewName.contains("Sticker")
                         || viewName.contains("Emoticon");
             }
+            if ("com.ss.android.ugc.aweme".equals(pkg) || "com.ss.android.ugc.aweme.lite".equals(pkg)) {
+                if (view instanceof ImageView || isImageLikeView(view)) {
+                    return true;
+                }
+            }
             return false;
         } catch (Throwable ignored) {
             return false;
@@ -8732,7 +8732,7 @@ public final class Bridge {
 
     private static final String[] ANIMATED_ACCESSOR_NAMES = {
             "getURL", "getUrl", "getUrlString", "getOriginUrl", "getSrcUrl",
-            "getSourceUri", "getUri", "getFilePath", "getLocalPath", "getImagePath",
+            "getSourceUri", "getSourceFile", "getUri", "getFilePath", "getLocalPath", "getImagePath",
             "getPath", "getSrcPath", "getCacheKey", "getRequest", "getImageRequest",
             "getParams", "getBytes", "getByteBuffer", "getSourceBytes", "getData",
             "getSource", "getDrawable", "getState", "getConstantState", "getOrigin",
@@ -8741,7 +8741,9 @@ public final class Bridge {
             "getBigMsgUrl", "getRawMsgUrl", "getMd5", "getMD5", "getEmojiInfo",
             "getEmoji", "getFullPath", "getOriginalAbsolutePath", "getThumbAbsolutePath",
             "getEmoticon", "getEmoticonInfo", "getElements", "getElement", "getMd5Bytes",
-            "getLocalFilePath", "getFile", "getAbsolutePath"
+            "getLocalFilePath", "getFile", "getAbsolutePath",
+            "getImageUri", "getController", "getHierarchy", "getTopLevelDrawable",
+            "getControllerBuilder"
     };
 
     private static final class AnimatedClassPlan {
@@ -8796,6 +8798,36 @@ public final class Bridge {
         return plan;
     }
 
+    /**
+     * Main-thread snapshot for animated-source lookup. Capturing it is O(1): the
+     * object-graph walk (expandAnimatedProbeHint) only runs later on the staging
+     * worker, once the user really starts a drag.
+     */
+    private static final class AnimatedProbeSeed {
+        final View root;
+        final String packageName;
+        final int[] drawableGeometry;
+
+        AnimatedProbeSeed(View root, String packageName, int[] drawableGeometry) {
+            this.root = root;
+            this.packageName = packageName;
+            this.drawableGeometry = drawableGeometry;
+        }
+    }
+
+    /** One URL candidate: OPPO's UrlCandidate (value + where seen + rank score). */
+    private static final class AnimatedUrlCandidate {
+        final String mUrl;
+        final String mPath;
+        final int mScore;
+
+        AnimatedUrlCandidate(String url, String path, int score) {
+            this.mUrl = url;
+            this.mPath = path;
+            this.mScore = score;
+        }
+    }
+
     private static final class AnimatedProbeHint {
         final String packageName;
         boolean includeStillImages() { return "com.tencent.mobileqq".equals(packageName); }
@@ -8805,6 +8837,7 @@ public final class Bridge {
         }
         final ArrayList<String> candidatePaths = new ArrayList<>();
         final ArrayList<Uri> candidateUris = new ArrayList<>();
+        final ArrayList<AnimatedUrlCandidate> candidateUrls = new ArrayList<>();
         final ArrayList<byte[]> candidateBytes = new ArrayList<>();
         final ArrayList<String> hashes = new ArrayList<>();
         final int[] drawableGeometry;
@@ -8815,9 +8848,80 @@ public final class Bridge {
         }
 
         boolean isEmpty() {
-            return candidatePaths.isEmpty() && candidateUris.isEmpty() && candidateBytes.isEmpty()
-                    && hashes.isEmpty() && drawableGeometry == null;
+            return candidatePaths.isEmpty() && candidateUris.isEmpty() && candidateUrls.isEmpty()
+                    && candidateBytes.isEmpty() && hashes.isEmpty() && drawableGeometry == null;
         }
+    }
+
+    /**
+     * Add one HTTP(S) URL candidate. The score is only a ranking hint: the URL is never
+     * trusted as an animated image until {@link #resolveAnimatedUrl(String)} has downloaded
+     * it and {@link #isAnimatedHead(byte[])} has accepted its magic bytes.
+     */
+    private static void addAnimationUrlCandidate(
+            AnimatedProbeHint hint, String raw, String path, int sourceScore) {
+        if (hint == null || raw == null) return;
+        String url = CaptureTiming.normalizeAnimationUrlCandidate(raw);
+        if (url == null) return;
+        int score = CaptureTiming.scoreAnimationUrl(url) + sourceScore;
+        if (score < CaptureTiming.URL_SCORE_MIN_ACCEPT) return;
+        for (int i = 0; i < hint.candidateUrls.size(); i++) {
+            AnimatedUrlCandidate old = hint.candidateUrls.get(i);
+            if (url.equals(old.mUrl)) {
+                if (score > old.mScore) {
+                    hint.candidateUrls.set(i, new AnimatedUrlCandidate(url, path, score));
+                }
+                return;
+            }
+        }
+        if (hint.candidateUrls.size() < CaptureTiming.MAX_URL_CANDIDATES) {
+            hint.candidateUrls.add(new AnimatedUrlCandidate(url, path, score));
+        }
+    }
+
+    private static String animationUrlText(Object value) {
+        if (value instanceof CharSequence) return value.toString();
+        if (value instanceof Uri) return value.toString();
+        return null;
+    }
+
+    /**
+     * OPPO's collectImageRequestUrls field part: List/Object[] fields up to 8 entries, the
+     * first entry gets the variant bonus. Other collections are left to the normal BFS.
+     */
+    private static void addAnimationUrlCandidatesFromContainer(
+            AnimatedProbeHint hint, Object value, String path, int sourceScore) {
+        if (value instanceof List) {
+            List<?> list = (List<?>) value;
+            int n = Math.min(list.size(), 8);
+            for (int i = 0; i < n; i++) {
+                String text = animationUrlText(list.get(i));
+                if (text != null) {
+                    addAnimationUrlCandidate(hint, text, path + "[" + i + "]", sourceScore
+                            + (i == 0 ? CaptureTiming.URL_SCORE_FIRST_INDEX_BONUS : 0));
+                }
+            }
+        } else if (value instanceof Object[]) {
+            Object[] array = (Object[]) value;
+            int n = Math.min(array.length, 8);
+            for (int i = 0; i < n; i++) {
+                String text = animationUrlText(array[i]);
+                if (text != null) {
+                    addAnimationUrlCandidate(hint, text, path + "[" + i + "]", sourceScore
+                            + (i == 0 ? CaptureTiming.URL_SCORE_FIRST_VARIANT_EXTRA : 0));
+                }
+            }
+        }
+    }
+
+    private static boolean isFrescoImageRequestClass(String className) {
+        return className != null
+                && className.contains("imagepipeline.request.ImageRequest");
+    }
+
+    private static boolean isFrescoSourceUriAccessor(String methodName) {
+        return "getSourceUri".equals(methodName) || "getSourceFile".equals(methodName)
+                || "getUri".equals(methodName);
     }
 
     private static final class ResolvedAnimation {
@@ -8833,15 +8937,15 @@ public final class Bridge {
     }
 
     private static final AtomicInteger sAnimatedHintSeq = new AtomicInteger();
-    private static final java.util.LinkedHashMap<Integer, AnimatedProbeHint> sPendingAnimatedHints =
-            new java.util.LinkedHashMap<Integer, AnimatedProbeHint>(8, 0.75f, false) {
+    private static final java.util.LinkedHashMap<Integer, AnimatedProbeSeed> sPendingAnimatedSeeds =
+            new java.util.LinkedHashMap<Integer, AnimatedProbeSeed>(8, 0.75f, false) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<Integer, AnimatedProbeHint> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<Integer, AnimatedProbeSeed> eldest) {
                     return size() > 8;
                 }
             };
 
-    private static AnimatedProbeHint collectAnimatedProbeHint(View root) {
+    private static AnimatedProbeSeed captureAnimatedProbeSeed(View root) {
         if (root == null) return null;
         String pkg = sMyPackageName;
         if (pkg == null) {
@@ -8852,6 +8956,14 @@ public final class Bridge {
         if ("com.tencent.mobileqq".equals(pkg) && root instanceof ImageView) {
             geometry = drawableGeometry(((ImageView) root).getDrawable());
         }
+        return new AnimatedProbeSeed(root, pkg, geometry);
+    }
+
+    private static AnimatedProbeHint expandAnimatedProbeHint(AnimatedProbeSeed seed) {
+        if (seed == null || seed.root == null) return null;
+        View root = seed.root;
+        String pkg = seed.packageName;
+        int[] geometry = seed.drawableGeometry;
         AnimatedProbeHint hint = new AnimatedProbeHint(pkg, geometry);
         java.util.IdentityHashMap<Object, Boolean> seen = new java.util.IdentityHashMap<>();
         java.util.ArrayDeque<Object> queue = new java.util.ArrayDeque<>();
@@ -8894,8 +9006,18 @@ public final class Bridge {
                     || group instanceof android.widget.AdapterView) break;
             tagView = group;
         }
-        int budget = 240;
-        while (!queue.isEmpty() && budget > 0) {
+        boolean awemeProbe = "com.ss.android.ugc.aweme".equals(pkg)
+                || "com.ss.android.ugc.aweme.lite".equals(pkg);
+        // OPPO's ComposeVisibleImageExtractHelper walks deeper than our old 4/240 budget.
+        // Douyin's RemoteImageView -> DraweeHolder -> ImageRequest chain is ~depth 2-4
+        // but the generic BFS visits lots of siblings first; only widen for that package.
+        int budget = awemeProbe ? 600 : 240;
+        int maxDepth = awemeProbe ? 8 : 4;
+        int ops = 0;
+        long probeStart = SystemClock.uptimeMillis();
+        long deadline = probeStart + 200L;
+        while (!queue.isEmpty() && budget > 0 && ops < 4096) {
+            if ((ops++ & 31) == 0 && SystemClock.uptimeMillis() > deadline) break;
             Object node = queue.poll();
             Integer depthBox = depths.poll();
             int depth = depthBox == null ? 0 : depthBox;
@@ -8912,6 +9034,10 @@ public final class Bridge {
             }
             if (node instanceof String) {
                 String text = (String) node;
+                if (text.length() <= CaptureTiming.MAX_URL_STRING_LENGTH) {
+                    addAnimationUrlCandidate(hint, text, "string",
+                            CaptureTiming.URL_SCORE_ANIMATION_URL_FIELD);
+                }
                 String emojiHash = CaptureTiming.weChatEmojiHash(text);
                 if (emojiHash != null && hint.hashes.size() < 8 && !hint.hashes.contains(emojiHash)) {
                     hint.hashes.add(emojiHash);
@@ -8956,6 +9082,10 @@ public final class Bridge {
             }
             if (node instanceof Uri) {
                 String uriStr = node.toString();
+                if ("http".equals(((Uri) node).getScheme()) || "https".equals(((Uri) node).getScheme())) {
+                    addAnimationUrlCandidate(hint, uriStr, "uri",
+                            CaptureTiming.URL_SCORE_ANIMATION_URL_FIELD);
+                }
                 if ("content".equals(((Uri) node).getScheme()) && hint.candidateUris.size() < 8
                         && !hint.candidateUris.contains(node)) hint.candidateUris.add((Uri) node);
                 if (uriStr.startsWith("file:") && hint.candidatePaths.size() < 16
@@ -8965,6 +9095,12 @@ public final class Bridge {
                 continue;
             }
             if (node instanceof java.net.URL) {
+                String webUrl = node.toString();
+                String protocol = ((java.net.URL) node).getProtocol();
+                if ("http".equals(protocol) || "https".equals(protocol)) {
+                    addAnimationUrlCandidate(hint, webUrl, "url",
+                            CaptureTiming.URL_SCORE_ANIMATION_URL_FIELD);
+                }
                 String p = ((java.net.URL) node).getPath();
                 if (!TextUtils.isEmpty(p) && hint.candidatePaths.size() < 16
                         && !hint.candidatePaths.contains(p)) {
@@ -8972,7 +9108,7 @@ public final class Bridge {
                 }
                 continue;
             }
-            if (depth >= 4) {
+            if (depth >= maxDepth) {
                 continue;
             }
             if (node instanceof Context || (node instanceof View && node != root)) continue;
@@ -8985,8 +9121,10 @@ public final class Bridge {
                 }
                 continue;
             }
+            if (node instanceof Context || (node instanceof View && node != root)) continue;
             Class<?> type = node.getClass();
             String typeName = type.getName();
+            boolean imageRequestNode = isFrescoImageRequestClass(typeName);
             if (typeName.startsWith("java.") || typeName.startsWith("android.graphics.Bitmap")) {
                 continue;
             }
@@ -8994,6 +9132,19 @@ public final class Bridge {
             for (Method method : plan.accessors) {
                 try {
                     Object value = method.invoke(node);
+                    String urlText = animationUrlText(value);
+                    if (urlText != null && urlText.length() <= CaptureTiming.MAX_URL_STRING_LENGTH) {
+                        int sourceScore = imageRequestNode && isFrescoSourceUriAccessor(method.getName())
+                                ? CaptureTiming.URL_SCORE_SOURCE_URI_METHOD
+                                : CaptureTiming.URL_SCORE_ANIMATION_URL_FIELD;
+                        addAnimationUrlCandidate(hint, urlText,
+                                "getter." + method.getName(), sourceScore);
+                    } else if (value instanceof List || value instanceof Object[]) {
+                        addAnimationUrlCandidatesFromContainer(hint, value,
+                                "getter." + method.getName(),
+                                imageRequestNode ? CaptureTiming.URL_SCORE_IMAGE_REQUEST_COLLECTION
+                                        : CaptureTiming.URL_SCORE_ANIMATION_URL_FIELD);
+                    }
                     if (value instanceof byte[] && method.getName().toLowerCase(Locale.US).contains("md5")) {
                         String hash = CaptureTiming.binaryImageHash((byte[]) value);
                         if (hash != null && hint.hashes.size() < 8 && !hint.hashes.contains(hash)) {
@@ -9012,6 +9163,16 @@ public final class Bridge {
             for (Field field : plan.fields) {
                 try {
                     Object value = field.get(node);
+                    String urlText = animationUrlText(value);
+                    if (urlText != null && urlText.length() <= CaptureTiming.MAX_URL_STRING_LENGTH) {
+                        addAnimationUrlCandidate(hint, urlText, "field." + field.getName(),
+                                CaptureTiming.URL_SCORE_ANIMATION_URL_FIELD);
+                    } else if (value instanceof List || value instanceof Object[]) {
+                        addAnimationUrlCandidatesFromContainer(hint, value,
+                                "field." + field.getName(),
+                                imageRequestNode ? CaptureTiming.URL_SCORE_IMAGE_REQUEST_COLLECTION
+                                        : CaptureTiming.URL_SCORE_ANIMATION_URL_FIELD);
+                    }
                     if (value instanceof byte[] && field.getName().toLowerCase(Locale.US).contains("md5")) {
                         String hash = CaptureTiming.binaryImageHash((byte[]) value);
                         if (hash != null && hint.hashes.size() < 8 && !hint.hashes.contains(hash)) {
@@ -9028,19 +9189,30 @@ public final class Bridge {
         }
         PortalLog.i(TAG, "sticker-source-v2 pkg=" + pkg + " view=" + root.getClass().getName()
                 + " nodes=" + seen.size() + " pending=" + queue.size()
+                + " ops=" + ops + " took=" + (SystemClock.uptimeMillis() - probeStart) + "ms"
                 + " paths=" + hint.candidatePaths.size() + " uris=" + hint.candidateUris.size()
+                + " web=" + hint.candidateUrls.size()
                 + " bytes=" + hint.candidateBytes.size() + " hashes=" + hint.hashes.size());
+        if (!hint.candidateUrls.isEmpty()) {
+            for (AnimatedUrlCandidate candidate : hint.candidateUrls) {
+                PortalLog.i(TAG, "sticker-source-url score=" + candidate.mScore
+                        + " url=" + candidate.mUrl + " via=" + candidate.mPath);
+            }
+        }
         return hint.isEmpty() ? null : hint;
     }
 
-    private static AnimatedProbeHint takeAnimatedHint(int hintId) {
+    private static AnimatedProbeSeed takeAnimatedSeed(int hintId) {
         if (hintId <= 0) return null;
-        synchronized (sPendingAnimatedHints) {
-            return sPendingAnimatedHints.get(hintId);
+        synchronized (sPendingAnimatedSeeds) {
+            return sPendingAnimatedSeeds.remove(hintId);
         }
     }
 
     private static String sniffAnimatedBytesMime(byte[] head) {
+        if (CaptureTiming.isAnimatedHeifSequenceHead(head)) {
+            return "image/heif";
+        }
         if (head != null && head.length >= 12 && head[0] == 0x52 && head[1] == 0x49
                 && head[2] == 0x46 && head[3] == 0x46) {
             return "image/webp";
@@ -9136,8 +9308,6 @@ public final class Bridge {
                     }
                 }
             }
-            ResolvedAnimation still = resolveQqStillImage(hint);
-            if (still != null) return still;
             if (ctx != null && hint.drawableGeometry != null) {
                 File resolved = findQqStickerByGeometry(ctx, hint.drawableGeometry);
                 if (resolved != null) {
@@ -9145,10 +9315,176 @@ public final class Bridge {
                     return new ResolvedAnimation(resolved, null, mime);
                 }
             }
+            // Last resort: OPPO-style animationUrl candidates. These are only hints; a URL
+            // is accepted after the staging worker downloads it and its magic bytes pass
+            // isAnimatedHead (never announce a URL merely because its score is high).
+            if (!hint.candidateUrls.isEmpty()) {
+                ArrayList<AnimatedUrlCandidate> ordered = new ArrayList<>(hint.candidateUrls);
+                Collections.sort(ordered, new java.util.Comparator<AnimatedUrlCandidate>() {
+                    @Override
+                    public int compare(AnimatedUrlCandidate a, AnimatedUrlCandidate b) {
+                        return Integer.compare(b.mScore, a.mScore);
+                    }
+                });
+                int attempts = 0;
+                long urlStart = SystemClock.uptimeMillis();
+                for (AnimatedUrlCandidate candidate : ordered) {
+                    if (attempts >= 3 || SystemClock.uptimeMillis() - urlStart > 5000L) break;
+                    attempts++;
+                    PortalLog.i(TAG, "animated-url try score=" + candidate.mScore
+                            + " via=" + candidate.mPath + " url=" + candidate.mUrl);
+                    ResolvedAnimation fromUrl = resolveAnimatedUrl(candidate.mUrl);
+                    if (fromUrl != null) return fromUrl;
+                }
+                PortalLog.i(TAG, "animated-url attempts=" + attempts
+                        + " candidates=" + ordered.size());
+            }
+            // Only after every animated path (bytes, paths, URIs, hashes, geometry)
+            // has had its chance: otherwise a static thumbnail candidate would
+            // pre-empt the real animated original.
+            ResolvedAnimation still = resolveQqStillImage(hint);
+            if (still != null) return still;
         } catch (Throwable throwable) {
             PortalLog.w(TAG, "resolveAnimatedHintOnBg failed", throwable);
         }
         return null;
+    }
+
+    private static ResolvedAnimation resolveAnimatedUrl(String url) {
+        if (url == null || url.length() > 2048) return null;
+        java.net.HttpURLConnection conn = null;
+        try {
+            java.net.URL parsed = new java.net.URL(url);
+            if (!"http".equals(parsed.getProtocol()) && !"https".equals(parsed.getProtocol())) return null;
+            conn = (java.net.HttpURLConnection) parsed.openConnection();
+            conn.setConnectTimeout(1200);
+            conn.setReadTimeout(2000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+            conn.setRequestProperty("Accept", "image/*,*/*;q=0.5");
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            if (conn.getContentLengthLong() > 32L * 1024 * 1024) return null;
+            try (InputStream in = conn.getInputStream();
+                 ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[65536];
+                int count;
+                long total = 0;
+                while ((count = in.read(buffer)) != -1) {
+                    total += count;
+                    if (total > 32L * 1024 * 1024) return null;
+                    bytes.write(buffer, 0, count);
+                }
+                byte[] data = bytes.toByteArray();
+                if (isAnimatedHead(data)) return new ResolvedAnimation(null, data, sniffAnimatedBytesMime(data));
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
+    /**
+     * Xiaomi Gallery does not animate HEIF image-sequence files (SkHeifDecoder only draws
+     * the first frame), even though Android ImageDecoder reports animated=true. Convert
+     * the 13-44 decoded frames to a normal GIF89a so the 保存 target shows motion.
+     */
+    private static ResolvedAnimation convertHeifSequenceToGif(Context ctx, ResolvedAnimation res) {
+        if (res == null || res.mime == null || !"image/heif".equalsIgnoreCase(res.mime)) return res;
+        try {
+            byte[] data = res.bytes;
+            if (data == null && res.file != null) {
+                try (InputStream in = new FileInputStream(res.file);
+                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    data = out.toByteArray();
+                }
+            }
+            byte[] gif = heifSequenceToGif(ctx, data);
+            if (gif != null) {
+                PortalLog.i(TAG, "heif->gif frames converted bytes=" + gif.length);
+                return new ResolvedAnimation(null, gif, "image/gif");
+            }
+        } catch (Throwable throwable) {
+            PortalLog.w(TAG, "convertHeifSequenceToGif failed", throwable);
+        }
+        return res;
+    }
+
+    /** In-memory MediaDataSource: avoids the 3s/call binder trip of setDataSource(ctx,Uri). */
+    private static final class ByteArrayMediaDataSource extends android.media.MediaDataSource {
+        final byte[] data;
+        ByteArrayMediaDataSource(byte[] data) { this.data = data; }
+        @Override public int readAt(long position, byte[] buffer, int offset, int size) {
+            if (position < 0 || position >= data.length) return -1;
+            int n = (int) Math.min(size, data.length - position);
+            System.arraycopy(data, (int) position, buffer, offset, n);
+            return n;
+        }
+        @Override public long getSize() { return data.length; }
+        @Override public void close() { }
+    }
+
+    /**
+     * Decode HEIF sequence frames with ONE bulk getFramesAtIndex call (63ms for 13
+     * 240x240 frames in the on-device probe). Do NOT loop getFrameAtIndex: that is
+     * ~3.2s per call here (MediaMetadataRetriever binder), and setDataSource(ctx,uri)
+     * costs seconds per metadata call as well; MediaDataSource avoids both.
+     */
+    private static byte[] heifSequenceToGif(Context ctx, byte[] heif) {
+        if (heif == null || heif.length < 64) return null;
+        android.media.MediaMetadataRetriever mmr = null;
+        List<Bitmap> list = null;
+        try {
+            mmr = new android.media.MediaMetadataRetriever();
+            mmr.setDataSource(new ByteArrayMediaDataSource(heif));
+            int count = 0;
+            try { count = Integer.parseInt(mmr.extractMetadata(
+                    android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)); }
+            catch (Throwable ignored) {}
+            if (count <= 1 || count > 120) return null;
+            android.media.MediaMetadataRetriever.BitmapParams params =
+                    new android.media.MediaMetadataRetriever.BitmapParams();
+            params.setPreferredConfig(Bitmap.Config.ARGB_8888);
+            long t0 = SystemClock.uptimeMillis();
+            try { list = mmr.getFramesAtIndex(0, count, params); } catch (Throwable ignored) {}
+            if (list == null || list.size() <= 1) return null;
+            int got = list.size();
+            Bitmap first = list.get(0);
+            int width = first.getWidth(), height = first.getHeight();
+            if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return null;
+            if ((long) width * height * got > 64L * 1024 * 1024) return null;
+            int[][] frames = new int[got][];
+            for (int i = 0; i < got; i++) {
+                Bitmap b = list.get(i);
+                if (b == null || b.getWidth() != width || b.getHeight() != height) return null;
+                int[] px = new int[width * height];
+                b.getPixels(px, 0, width, 0, 0, width, height);
+                frames[i] = px;
+            }
+            int delayCs = 8;
+            try {
+                int durMs = Integer.parseInt(mmr.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
+                if (durMs > 0) delayCs = Math.max(2, Math.round(durMs / (float) got / 10f));
+            } catch (Throwable ignored) {}
+            byte[] gif = AnimatedGifWriter.encode(frames, width, height, delayCs);
+            PortalLog.i(TAG, "heifSequenceToGif frames=" + got + " " + width + "x" + height
+                    + " delayCs=" + delayCs + " ms=" + (SystemClock.uptimeMillis() - t0)
+                    + " bytes=" + (gif == null ? 0 : gif.length));
+            return gif;
+        } catch (Throwable throwable) {
+            PortalLog.w(TAG, "heifSequenceToGif failed", throwable);
+            return null;
+        } finally {
+            if (list != null) {
+                for (Bitmap b : list) { try { if (b != null && !b.isRecycled()) b.recycle(); } catch (Throwable ignored) {} }
+            }
+            if (mmr != null) { try { mmr.release(); } catch (Throwable ignored) {} }
+        }
     }
 
     /**
@@ -9451,26 +9787,25 @@ public final class Bridge {
 
     private static void attachAnimatedSource(View view, Bundle result) {
         try {
-            if (view == null || result == null || result.getInt("animatedHintId", 0) > 0) {
+            if (view == null || result == null || result.getInt("animatedHintId", 0) > 0
+                    || result.getBoolean("animatedProbeAttempted", false)) {
                 return;
             }
             if (!needsAnimatedProbe(view, result)) {
                 return;
             }
-            AnimatedProbeHint hint = collectAnimatedProbeHint(view);
-            if (hint == null) {
+            AnimatedProbeSeed seed = captureAnimatedProbeSeed(view);
+            if (seed == null) {
                 return;
             }
+            result.putBoolean("animatedProbeAttempted", true);
             int hintId = sAnimatedHintSeq.incrementAndGet();
-            synchronized (sPendingAnimatedHints) {
-                sPendingAnimatedHints.put(hintId, hint);
+            synchronized (sPendingAnimatedSeeds) {
+                sPendingAnimatedSeeds.put(hintId, seed);
             }
             result.putInt("animatedHintId", hintId);
-            PortalLog.i(TAG, "attachAnimatedSource queued hintId=" + hintId
-                    + " paths=" + hint.candidatePaths.size()
-                    + " uris=" + hint.candidateUris.size()
-                    + " bytes=" + hint.candidateBytes.size()
-                    + " hashes=" + hint.hashes.size());
+            PortalLog.i(TAG, "attachAnimatedSource queued seed hintId=" + hintId
+                    + " view=" + view.getClass().getName());
         } catch (Throwable throwable) {
             PortalLog.w(TAG, "attachAnimatedSource failed", throwable);
         }
@@ -9594,12 +9929,12 @@ public final class Bridge {
         if (appContext == null) {
             appContext = context;
         }
-        AnimatedProbeHint animHint = takeAnimatedHint(animatedHintId);
+        final AnimatedProbeSeed animSeed = takeAnimatedSeed(animatedHintId);
+        // A live seed is a cheap optimistic hint; the staging worker still verifies
+        // the actual MIME via finalMime after it expands the seed.
         boolean likelyAnimated = animatedOriginal
                 || !TextUtils.isEmpty(animatedPath)
-                || (animHint != null && !animHint.includeStillImages() && (!animHint.candidateBytes.isEmpty()
-                        || !animHint.candidatePaths.isEmpty()
-                        || !animHint.hashes.isEmpty() || !animHint.candidateUris.isEmpty()));
+                || animSeed != null;
         String defaultExt = ".bin";
         String tentativeMime = sourceMime;
         if (likelyAnimated) {
@@ -9649,6 +9984,17 @@ public final class Bridge {
             payload.putString("stagedImageUri", cleanUri.toString());
         }
         sStagingExecutor.execute(() -> {
+            AnimatedProbeHint animHint = null;
+            if (animSeed != null) {
+                try {
+                    Trace.beginSection("HyperPortal.animatedProbe");
+                    animHint = expandAnimatedProbeHint(animSeed);
+                } catch (Throwable throwable) {
+                    PortalLog.w(TAG, "expandAnimatedProbeHint failed", throwable);
+                } finally {
+                    Trace.endSection();
+                }
+            }
             boolean ok = false;
             String finalMime = initialMime;
             OutputStream output = null;
@@ -9662,8 +10008,9 @@ public final class Bridge {
                         // or URI can succeed and bypass the animation lookup entirely.
                         if (!ok && animHint != null && !animatedOriginal) {
                             ResolvedAnimation res = resolveAnimatedHintOnBg(workerCtx, animHint);
-                            if (res != null && workerPfd != null && !"image/gif".equals(res.mime)
-                                    && !"image/webp".equals(res.mime)) {
+                            if (res != null) res = convertHeifSequenceToGif(workerCtx, res);
+                            if (res != null && workerPfd != null && animHint.includeStillImages()
+                                    && !"image/gif".equals(res.mime) && !"image/webp".equals(res.mime)) {
                                 BitmapFactory.Options existing = new BitmapFactory.Options();
                                 existing.inJustDecodeBounds = true;
                                 BitmapFactory.Options selected = new BitmapFactory.Options();
@@ -12602,17 +12949,3 @@ public final class Bridge {
         return null;
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-

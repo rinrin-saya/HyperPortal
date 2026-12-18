@@ -48,7 +48,7 @@ public final class TouchTargetTest {
         wallpaper.drawable = new Drawable();
         wallpaper.width = 400;
         wallpaper.height = 800;
-        qqChat.add(wallpaper); // Wallpaper is behind message children.
+        qqChat.add(wallpaper);
         ImageView unrelatedImage = new ImageView();
         unrelatedImage.drawable = new Drawable();
         unrelatedImage.left = 300;
@@ -70,7 +70,7 @@ public final class TouchTargetTest {
         touchedSticker.height = 70;
         messageRow.add(touchedSticker);
         expectSame(touchedSticker, findTopImageAtPoint(qqChat, 110, 150, 0),
-                "QQ point image lookup chooses the touched sticker over wallpaper/other images");
+                "QQ point lookup selects touched sticker, not wallpaper or unrelated image");
 
         ViewGroup gap = new ViewGroup();
         ImageView leftImage = new ImageView();
@@ -85,7 +85,7 @@ public final class TouchTargetTest {
         rightImage.height = 70;
         gap.add(rightImage);
         expectSame(null, findTopImageAtPoint(gap, 160, 160, 0),
-                "QQ point image lookup never falls back to an image outside the touch point");
+                "QQ point lookup never falls back to an image outside the touch point");
 
         ViewGroup message = new ChattingImgMvvmView();
         message.add(imageBubble);

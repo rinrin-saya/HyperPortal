@@ -9,9 +9,11 @@ public final class CaptureTimingTest {
         testParseRuleRowForPackage();
         testImmediateShadowAndDimPolicy();
         testImageMagicSniffing();
-        testEncodedImageSelection();
         testAnimatedSourceLookup();
+        testAnimationUrlScoring();
+        testAnimatedHeifSequenceHead();
         testStickerMetadata();
+        testEncodedImageSelection();
         System.out.println("CaptureTimingTest PASSED");
     }
 
@@ -202,21 +204,6 @@ public final class CaptureTimingTest {
                 "non-image extension kept");
     }
 
-    private static void testEncodedImageSelection() {
-        assertTrue(CaptureTiming.preferEncodedImage(4000, 3000, 400000, 360L * 270, 80000),
-                "full image beats larger-byte thumbnail");
-        assertTrue(!CaptureTiming.preferEncodedImage(360, 270, 900000, 4000L * 3000, 400000),
-                "file bytes alone must not select a thumbnail");
-        assertTrue(CaptureTiming.preferEncodedImage(4000, 3000, 900000, 4000L * 3000, 400000),
-                "prefer more encoded data at equal resolution");
-        assertTrue(!CaptureTiming.preferEncodedImage(-1, -1, 900000, 0, 0),
-                "unreadable bounds rejected");
-        assertTrue(!CaptureTiming.preferEncodedImage(4000, 3000, 0, 0, 0),
-                "empty source rejected");
-        assertTrue(CaptureTiming.preferEncodedImage(70000, 70000, 1, 0, 0),
-                "pixel count must not overflow an int");
-    }
-
     private static void testAnimatedSourceLookup() {
         assertTrue(CaptureTiming.shouldProbeEncodedSource(true, false, false, false),
                 "static thumbnail descriptor still needs an animated original lookup");
@@ -271,6 +258,66 @@ public final class CaptureTimingTest {
         assertEquals(0, CaptureTiming.imageMetadataValues(payload, 16).length, "no arbitrary objects");
         Object[] many = new Object[30];
         assertEquals(16, CaptureTiming.imageMetadataValues(many, 100).length, "hard traversal cap");
+    }
+
+    private static void testAnimationUrlScoring() {
+        assertEquals(80, CaptureTiming.scoreAnimationUrl("https://cdn.example.com/a.gif"),
+                "gif extension and keyword both score");
+        assertEquals(45, CaptureTiming.scoreAnimationUrl("https://cdn.example.com/a.webp"),
+                "animated webp extension");
+        assertEquals(45, CaptureTiming.scoreAnimationUrl("https://cdn.example.com/a.heic"),
+                "heic extension");
+        assertEquals(30, CaptureTiming.scoreAnimationUrl("https://cdn.example.com/a?from=live"),
+                "live substring anywhere in URL");
+        assertEquals(30, CaptureTiming.scoreAnimationUrl("https://cdn.example.com/motion"),
+                "motion keyword");
+        assertEquals(10, CaptureTiming.scoreAnimationUrl("https://cdn.example.com/a"),
+                "plain URL gets only base");
+        assertEquals(5, CaptureTiming.scoreAnimationUrl("https://cdn.example.com/a.png"),
+                "static png receives the penalty");
+        assertEquals(0, CaptureTiming.scoreAnimationUrl(null), "null URL scores zero");
+        assertEquals(0, CaptureTiming.scoreAnimationUrl(""), "empty URL scores zero");
+
+        assertEquals("https://cdn.example.com/a.gif",
+                CaptureTiming.normalizeAnimationUrlCandidate("  https://cdn.example.com/a.gif "),
+                "normalize trims a valid https URL");
+        assertEquals("https://cdn.example.com/a.gif",
+                CaptureTiming.normalizeAnimationUrlCandidate("//cdn.example.com/a.gif"),
+                "protocol-relative URL gets https:");
+        assertNull(CaptureTiming.normalizeAnimationUrlCandidate(null), "null candidate");
+        assertNull(CaptureTiming.normalizeAnimationUrlCandidate("not-a-url"), "no scheme rejected");
+        assertNull(CaptureTiming.normalizeAnimationUrlCandidate("https://nodot"), "dotted host required");
+        assertNull(CaptureTiming.normalizeAnimationUrlCandidate("http://"), "too short rejected");
+        assertTrue(CaptureTiming.URL_SCORE_GIF_EXTENSION == 50, "OPPO scoring constant");
+        assertTrue(CaptureTiming.URL_SCORE_SOURCE_URI_METHOD == 110, "OPPO source bonus constant");
+        assertTrue(CaptureTiming.MAX_URL_CANDIDATES == 8, "OPPO candidate cap");
+    }
+
+    private static void testAnimatedHeifSequenceHead() {
+        byte[] douyin = new byte[]{0, 0, 0, 0x18, 'f', 't', 'y', 'p',
+                'm', 's', 'f', '1', 0, 0, 0, 0, 'm', 's', 'f', '1', 'h', 'e', 'v', 'c'};
+        assertTrue(CaptureTiming.isAnimatedHeifSequenceHead(douyin),
+                "Douyin sticker_heif ftyp msf1 is an image sequence");
+        byte[] still = new byte[]{0, 0, 0, 0x18, 'f', 't', 'y', 'p',
+                'm', 'i', 'f', '1', 0, 0, 0, 0, 'm', 'i', 'f', '1', 'h', 'e', 'i', 'c'};
+        assertTrue(!CaptureTiming.isAnimatedHeifSequenceHead(still), "still HEIC is not a sequence");
+        assertTrue(!CaptureTiming.isAnimatedHeifSequenceHead(null), "null header");
+        assertTrue(!CaptureTiming.isAnimatedHeifSequenceHead(new byte[]{1, 2, 3}), "short header");
+    }
+
+    private static void testEncodedImageSelection() {
+        assertTrue(CaptureTiming.preferEncodedImage(4000, 3000, 400000, 360L * 270, 80000),
+                "full image beats larger-byte thumbnail");
+        assertTrue(!CaptureTiming.preferEncodedImage(360, 270, 900000, 4000L * 3000, 400000),
+                "file bytes alone must not select a thumbnail");
+        assertTrue(CaptureTiming.preferEncodedImage(4000, 3000, 900000, 4000L * 3000, 400000),
+                "prefer more encoded data at equal resolution");
+        assertTrue(!CaptureTiming.preferEncodedImage(-1, -1, 900000, 0, 0),
+                "unreadable bounds rejected");
+        assertTrue(!CaptureTiming.preferEncodedImage(4000, 3000, 0, 0, 0),
+                "empty source rejected");
+        assertTrue(CaptureTiming.preferEncodedImage(70000, 70000, 1, 0, 0),
+                "pixel count must not overflow an int");
     }
 
     private static void assertTrue(boolean cond, String msg) {

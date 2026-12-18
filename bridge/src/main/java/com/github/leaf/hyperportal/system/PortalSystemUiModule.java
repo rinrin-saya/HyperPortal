@@ -1220,12 +1220,12 @@ public final class PortalSystemUiModule {
                     editor.putBoolean(KEY_DRAG_GLOW_ENABLED,
                             bundle.getBoolean(KEY_DRAG_GLOW_ENABLED, DEFAULT_DRAG_GLOW_ENABLED));
                 }
+                if (bundle.containsKey("transfer_dock_island")) {
+                    editor.putBoolean("transfer_dock_island", bundle.getBoolean("transfer_dock_island"));
+                }
                 if (bundle.containsKey(KEY_TARGET_FREEFORM)) {
                     editor.putBoolean(KEY_TARGET_FREEFORM,
                             bundle.getBoolean(KEY_TARGET_FREEFORM, DEFAULT_TARGET_FREEFORM));
-                }
-                if (bundle.containsKey("transfer_dock_island")) {
-                    editor.putBoolean("transfer_dock_island", bundle.getBoolean("transfer_dock_island"));
                 }
                 if (bundle.containsKey("landscape_trigger")) {
                     editor.putBoolean("landscape_trigger", bundle.getBoolean("landscape_trigger", false));
@@ -1517,8 +1517,8 @@ public final class PortalSystemUiModule {
                     return;
                 }
 
-                // The user opted into freeform for this target. Let MIUI apply the
-                // same options to its original/dual-app chooser and the selected app.
+                // Use the option for the whole selected-target launch, including a
+                // system original/dual-app chooser; the setting keeps this opt-in.
                 final boolean requestFreeform = PortalTargetLauncher.shouldUseFreeform(
                         payload.targetFreeform);
                 final Bundle targetOptions = requestFreeform
@@ -1569,15 +1569,15 @@ public final class PortalSystemUiModule {
             };
         }
 
+        /**
+         * Starts a target that is not a normal ACTION_SEND share activity:
+         * map deeplinks, browser URL opens, dialer, SMS and mail clients.
+         */
         private void startTargetActivity(Context ctx, Intent intent, Bundle options, boolean requestedFreeform) {
             boolean windowed = PortalTargetLauncher.start(ctx, intent, options);
             if (requestedFreeform && !windowed) toast("小窗不可用，已普通打开");
         }
 
-        /**
-         * Starts a target that is not a normal ACTION_SEND share activity:
-         * map deeplinks, browser URL opens, dialer, SMS and mail clients.
-         */
         private void dispatchRuleAction(Context ctx, ShareTargetEntry entry, String text,
                                         Bundle targetOptions, boolean requestedFreeform) {
             try {
@@ -2067,12 +2067,9 @@ public final class PortalSystemUiModule {
                         }
                         if (!TextUtils.isEmpty(refinedExt)) {
                             extension = refinedExt;
-                            if (displayName.startsWith("HyperPortal_") && !displayName.endsWith("." + extension)) {
+                            if (!displayName.endsWith("." + extension)) {
                                 int dot = displayName.lastIndexOf('.');
                                 displayName = (dot > 0 ? displayName.substring(0, dot) : displayName) + "." + extension;
-                                values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
-                            } else if (displayName.lastIndexOf('.') <= 0) {
-                                displayName = displayName + "." + extension;
                                 values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
                             }
                             values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
