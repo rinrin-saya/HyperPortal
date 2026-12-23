@@ -241,7 +241,19 @@ public class ColorOSDockBar extends FrameLayout {
 
     /** Sets the physical side used to mirror vertical dock touch geometry. */
     public void setDockOnLeft(boolean dockOnLeft) {
+        if (mDockOnLeft == dockOnLeft) return;
         mDockOnLeft = dockOnLeft;
+        if (mOrientation == ORIENTATION_VERTICAL && mVerticalScrollView != null) {
+            ViewGroup.LayoutParams params = mVerticalScrollView.getLayoutParams();
+            if (params instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams frameParams = (FrameLayout.LayoutParams) params;
+                int gravity = (mDockOnLeft ? Gravity.START : Gravity.END) | Gravity.TOP;
+                if (frameParams.gravity != gravity) {
+                    frameParams.gravity = gravity;
+                    mVerticalScrollView.setLayoutParams(frameParams);
+                }
+            }
+        }
     }
 
     /** Fits the 104dp native focus host; ordinary bottom/right geometry is untouched. */
@@ -318,7 +330,8 @@ public class ColorOSDockBar extends FrameLayout {
             mVerticalScrollView.setClipToPadding(false);
 
             FrameLayout.LayoutParams scrollParams = new FrameLayout.LayoutParams(
-                    dp(88), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END | Gravity.TOP);
+                    dp(88), FrameLayout.LayoutParams.MATCH_PARENT,
+                    (mDockOnLeft ? Gravity.START : Gravity.END) | Gravity.TOP);
             addView(mVerticalScrollView, scrollParams);
 
             int screenH = getContext().getResources().getDisplayMetrics().heightPixels;
