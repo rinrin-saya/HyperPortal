@@ -391,7 +391,7 @@ public class ColorOSDockBar extends FrameLayout {
     }
 
     public void setEdgeScrollMarginDp(int marginDp) {
-        if (marginDp >= 30 && marginDp <= 600) {
+        if (marginDp >= 30 && marginDp <= 450) {
             this.mZoomMarginDp = marginDp;
         }
     }
