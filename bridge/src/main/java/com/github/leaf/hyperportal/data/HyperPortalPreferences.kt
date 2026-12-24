@@ -99,6 +99,16 @@ object HyperPortalPreferences {
     const val DEFAULT_ENABLE_SMART_RECOGNIZE = true
     const val KEY_TARGET_USAGE_PREFIX = "target_usage_"
 
+    const val KEY_SCREENREC_SHORTCUT_DELAY_MS = "screenrec_shortcut_delay_ms"
+    const val DEFAULT_SCREENREC_SHORTCUT_DELAY_MS = 350
+    const val KEY_SCREENREC_TILE_DELAY_MS = "screenrec_tile_delay_ms"
+    const val DEFAULT_SCREENREC_TILE_DELAY_MS = 450
+
+    const val KEY_BIGBANG_STYLE = "bigbang_style"
+    const val BIGBANG_STYLE_GLASS = "glass"
+    const val BIGBANG_STYLE_CLASSIC = "classic"
+    const val DEFAULT_BIGBANG_STYLE = BIGBANG_STYLE_GLASS
+
     private const val KEY_PREFS_VERSION = "prefs_schema_version"
     private const val CURRENT_PREFS_VERSION = 3
 
@@ -460,6 +470,30 @@ object HyperPortalPreferences {
         notifyChanged(context)
     }
 
+    fun getScreenRecShortcutDelayMs(context: Context): Long =
+        getPrefs(context)
+            .getInt(KEY_SCREENREC_SHORTCUT_DELAY_MS, DEFAULT_SCREENREC_SHORTCUT_DELAY_MS)
+            .coerceIn(0, 1000)
+            .toLong()
+
+    fun setScreenRecShortcutDelayMs(context: Context, delayMs: Int) {
+        getPrefs(context).edit {
+            putInt(KEY_SCREENREC_SHORTCUT_DELAY_MS, delayMs.coerceIn(0, 1000))
+        }
+    }
+
+    fun getScreenRecTileDelayMs(context: Context): Long =
+        getPrefs(context)
+            .getInt(KEY_SCREENREC_TILE_DELAY_MS, DEFAULT_SCREENREC_TILE_DELAY_MS)
+            .coerceIn(100, 1200)
+            .toLong()
+
+    fun setScreenRecTileDelayMs(context: Context, delayMs: Int) {
+        getPrefs(context).edit {
+            putInt(KEY_SCREENREC_TILE_DELAY_MS, delayMs.coerceIn(100, 1200))
+        }
+    }
+
     fun toggleBlacklistPackage(context: Context, packageName: String): Boolean {
         val current = getConfig(context).blacklist.toMutableSet()
         val isAdded: Boolean
@@ -489,6 +523,16 @@ object HyperPortalPreferences {
             context.sendBroadcast(intent)
         } catch (_: Throwable) {
         }
+    }
+
+    fun getBigBangStyle(context: Context): String {
+        val raw = getPrefs(context).getString(KEY_BIGBANG_STYLE, DEFAULT_BIGBANG_STYLE)
+        return if (raw == BIGBANG_STYLE_CLASSIC) BIGBANG_STYLE_CLASSIC else BIGBANG_STYLE_GLASS
+    }
+
+    fun setBigBangStyle(context: Context, style: String) {
+        val normalized = if (style == BIGBANG_STYLE_CLASSIC) BIGBANG_STYLE_CLASSIC else BIGBANG_STYLE_GLASS
+        getPrefs(context).edit { putString(KEY_BIGBANG_STYLE, normalized) }
     }
 
     private fun notifyChanged(context: Context) {

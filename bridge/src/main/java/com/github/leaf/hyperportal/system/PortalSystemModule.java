@@ -80,6 +80,22 @@ public final class PortalSystemModule {
                     "com.github.leaf.hyperportal",
                     "com.dragshare.portal"));
     private static final ExecutorService sNotifyExecutor = Executors.newSingleThreadExecutor();
+    private static final ExecutorService sScreenRecExecutor = Executors.newSingleThreadExecutor();
+    private static final String ACTION_CAPTURE_SCREEN_FOR_RECOGNITION =
+            "com.github.leaf.hyperportal.ACTION_CAPTURE_SCREEN_FOR_RECOGNITION";
+    private static final String ACTION_LAUNCH_XIAOAI_SCREEN_TRANSLATE =
+            "com.github.leaf.hyperportal.ACTION_LAUNCH_XIAOAI_SCREEN_TRANSLATE";
+    private static final String XIAOAI_PACKAGE = "com.miui.voiceassist";
+    private static final String XIAOAI_TRANSLATION_RECEIVER =
+            "com.xiaomi.voiceassistant.lookout.translate.TranslationReceiver";
+    private static final String XIAOAI_ACTION_TRANSLATION =
+            "com.xiaomi.voiceassistant.ACTION_TRANSLATION";
+    private static final String ACTION_COLLECT_VIEW_SNAPSHOT =
+            "com.github.leaf.hyperportal.ACTION_COLLECT_VIEW_SNAPSHOT";
+    private static final String SCREENREC_ACTIVITY_CLASS =
+            "com.github.leaf.hyperportal.screenrec.ScreenRecognitionActivity";
+    private static volatile BroadcastReceiver sConfigReceiver;
+    private static volatile Context sConfigReceiverContext;
     /**
      * Full settings snapshot, pushed by system_server. Consumers must not treat
      * the per-event {@code position} extra of ACTION_DRAG_STATE as authoritative
@@ -299,17 +315,28 @@ public final class PortalSystemModule {
      * frozen. Load it once at startup, then keep it fresh through
      * ACTION_CONFIG_CHANGED and the per-drag query.
      */
+    private static boolean isActivityServiceReady() {
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            return sm.getMethod("getService", String.class).invoke(null, "activity") != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static void scheduleInitialConfigLoad() {
         Thread thread = new Thread(() -> {
             for (int attempt = 0; attempt < 120; attempt++) {
                 try {
                     Context ctx = obtainSystemContext();
-                    if (ctx != null) {
+                    if (ctx != null && isActivityServiceReady()) {
                         sSystemContext = ctx;
                         ensureConfigReceiver(ctx);
-                        queryConfigAsync(ctx);
-                        log(PortalLog.INFO, TAG, "config channel ready after " + attempt + " attempt(s)");
-                        return;
+                        if (sReceiverRegistered) {
+                            queryConfigAsync(ctx);
+                            log(PortalLog.INFO, TAG, "config channel ready after " + attempt + " attempt(s)");
+                            return;
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
@@ -319,7 +346,7 @@ public final class PortalSystemModule {
                     return;
                 }
             }
-            log(PortalLog.WARN, TAG, "config channel unavailable: no system context");
+            log(PortalLog.WARN, TAG, "config channel unavailable: receiver registration did not succeed");
         }, "HyperPortalConfig");
         thread.setDaemon(true);
         thread.start();
@@ -2348,15 +2375,327 @@ public final class PortalSystemModule {
         }
     }
 
+    public static void disposeSystemServer() {
+        BroadcastReceiver receiver = sConfigReceiver;
+        Context ctx = sConfigReceiverContext;
+        sConfigReceiver = null;
+        sConfigReceiverContext = null;
+        sReceiverRegistered = false;
+        if (receiver != null && ctx != null) {
+            try {
+                ctx.unregisterReceiver(receiver);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static boolean isHyperPortalCaller(Context ctx, int uid) {
+        if (uid == android.os.Process.SYSTEM_UID) {
+            return true;
+        }
+        if (uid < 0 || ctx == null) {
+            return false;
+        }
+        try {
+            String[] pkgs = ctx.getPackageManager().getPackagesForUid(uid);
+            if (pkgs != null) {
+                for (String pkg : pkgs) {
+                    if ("com.github.leaf.hyperportal".equals(pkg)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static Object resolveWindowManagerService() {
+        Object cached = sWms;
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            Object binder = sm.getMethod("getService", String.class).invoke(null, "window");
+            if (binder != null) {
+                // WindowManagerService is itself the Binder returned by ServiceManager.getService("window").
+                if (binder.getClass().getName().endsWith("WindowManagerService")) {
+                    sWms = binder;
+                    return binder;
+                }
+            }
+        } catch (Throwable t) {
+            log(PortalLog.WARN, TAG, "resolveWindowManagerService failed", t);
+        }
+        return null;
+    }
+
+    private static String resolveForegroundPackage(Context ctx) {
+        try {
+            android.app.ActivityManager am = ctx.getSystemService(android.app.ActivityManager.class);
+            if (am != null) {
+                @SuppressWarnings("deprecation")
+                List<android.app.ActivityManager.RunningTaskInfo> tasks = am.getRunningTasks(1);
+                if (tasks != null && !tasks.isEmpty() && tasks.get(0).topActivity != null) {
+                    String pkg = tasks.get(0).topActivity.getPackageName();
+                    if (pkg != null && !pkg.isEmpty() && !"com.github.leaf.hyperportal".equals(pkg)) {
+                        return pkg;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void dispatchViewSnapshotRequest(Context ctx, String token, String fgPkg, int senderUid) {
+        if (fgPkg == null || fgPkg.isEmpty()) {
+            return;
+        }
+        try {
+            Intent req = new Intent(ACTION_COLLECT_VIEW_SNAPSHOT)
+                    .setPackage(fgPkg)
+                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                    .putExtra("session_token", token)
+                    .putExtra("target_package", fgPkg);
+            long identity = android.os.Binder.clearCallingIdentity();
+            try {
+                int userId = senderUid >= 0 ? PortalUserRouting.userId(senderUid) : 0;
+                android.os.UserHandle handle = android.os.UserHandle.getUserHandleForUid(userId * 100000);
+                try {
+                    Method m = Context.class.getMethod(
+                            "sendBroadcastAsUser", Intent.class, android.os.UserHandle.class);
+                    m.invoke(ctx, req, handle);
+                } catch (Throwable ignored) {
+                    ctx.sendBroadcast(req);
+                }
+                log(PortalLog.INFO, TAG, "dispatched view snapshot request pkg=" + fgPkg + " token=" + token);
+            } finally {
+                android.os.Binder.restoreCallingIdentity(identity);
+            }
+        } catch (Throwable t) {
+            log(PortalLog.WARN, TAG, "dispatchViewSnapshotRequest failed: " + t);
+        }
+    }
+
+    private static void handleScreenRecCapture(Context ctx, String token, int senderUid) {
+        Uri providerUri = Uri.parse("content://com.github.leaf.hyperportal.files");
+        android.hardware.HardwareBuffer hwBuf = null;
+        try {
+            // Fire Flyme-style lightweight View-tree snapshot in parallel with screen capture.
+            String fgPkg = resolveForegroundPackage(ctx);
+            dispatchViewSnapshotRequest(ctx, token, fgPkg, senderUid);
+
+            Object wms = resolveWindowManagerService();
+            if (wms == null) {
+                deliverScreenRecError(ctx, providerUri, token, "error", "系统窗口服务暂不可用");
+                return;
+            }
+            ClassLoader cl = wms.getClass().getClassLoader();
+            Class<?> captureArgsCls = Class.forName(
+                    "android.window.ScreenCaptureInternal$CaptureArgs", false, cl);
+            Class<?> builderCls = Class.forName(
+                    "android.window.ScreenCaptureInternal$CaptureArgs$Builder", false, cl);
+            Class<?> scCls = Class.forName("android.window.ScreenCaptureInternal", false, cl);
+            Class<?> listenerCls = Class.forName(
+                    "android.window.ScreenCaptureInternal$ScreenCaptureListener", false, cl);
+
+            Object builder = builderCls.getConstructor().newInstance();
+            Object captureArgs = builderCls.getMethod("build").invoke(builder);
+            Object syncListener = scCls.getMethod("createSyncCaptureListener").invoke(null);
+
+            Method captureDisplay = wms.getClass().getMethod(
+                    "captureDisplay", int.class, captureArgsCls, listenerCls);
+            captureDisplay.invoke(wms, android.view.Display.DEFAULT_DISPLAY, captureArgs, syncListener);
+
+            Object shotBuf = syncListener.getClass().getMethod("getBuffer").invoke(syncListener);
+            if (shotBuf == null) {
+                deliverScreenRecError(ctx, providerUri, token, "error", "未能截取当前屏幕");
+                return;
+            }
+            boolean secure = false;
+            try {
+                Object secureObj = shotBuf.getClass().getMethod("containsSecureLayers").invoke(shotBuf);
+                secure = Boolean.TRUE.equals(secureObj);
+            } catch (Throwable ignored) {
+            }
+            Object rawHb = shotBuf.getClass().getMethod("getHardwareBuffer").invoke(shotBuf);
+            if (rawHb instanceof android.hardware.HardwareBuffer) {
+                hwBuf = (android.hardware.HardwareBuffer) rawHb;
+            }
+            if (secure) {
+                deliverScreenRecError(ctx, providerUri, token, "secure_blocked",
+                        "当前页面受安全保护，不支持全屏识别");
+                return;
+            }
+
+            Bundle payload = new Bundle();
+            payload.putString("capture_status", "ok");
+            if (hwBuf != null) {
+                payload.putParcelable("hardware_buffer", hwBuf);
+            }
+            int csId = android.graphics.ColorSpace.Named.SRGB.ordinal();
+            try {
+                Object csObj = shotBuf.getClass().getMethod("getColorSpace").invoke(shotBuf);
+                if (csObj instanceof android.graphics.ColorSpace) {
+                    csId = ((android.graphics.ColorSpace) csObj).getId();
+                }
+            } catch (Throwable ignored) {
+            }
+            payload.putInt("color_space_id", csId);
+
+            Bundle reply = null;
+            long identity = android.os.Binder.clearCallingIdentity();
+            try {
+                reply = ctx.getContentResolver().call(
+                        providerUri, "deliverScreenCapture", token, payload);
+            } finally {
+                android.os.Binder.restoreCallingIdentity(identity);
+            }
+            boolean accepted = reply != null && reply.getBoolean("accepted", false);
+            if (!accepted && reply != null && reply.getBoolean("need_file_fallback", false)) {
+                accepted = deliverScreenRecFileFallback(ctx, providerUri, token, shotBuf);
+            }
+            if (accepted) {
+                launchScreenRecActivity(ctx, token, senderUid);
+            } else {
+                log(PortalLog.WARN, TAG, "deliverScreenCapture not accepted for token=" + token);
+            }
+        } catch (Throwable t) {
+            log(PortalLog.WARN, TAG, "handleScreenRecCapture failed", t);
+            deliverScreenRecError(ctx, providerUri, token, "error", "全屏截图失败：" + t.getMessage());
+        } finally {
+            if (hwBuf != null) {
+                try {
+                    hwBuf.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static boolean deliverScreenRecFileFallback(Context ctx, Uri providerUri,
+                                                        String token, Object shotBuf) {
+        Bitmap bmp = null;
+        try {
+            Object bmpObj = shotBuf.getClass().getMethod("asBitmap").invoke(shotBuf);
+            if (!(bmpObj instanceof Bitmap)) {
+                deliverScreenRecError(ctx, providerUri, token, "error", "截图格式转换失败");
+                return false;
+            }
+            bmp = (Bitmap) bmpObj;
+            Uri fileUri = Uri.parse("content://com.github.leaf.hyperportal.files/screenrec_capture/" + token);
+            long identity = android.os.Binder.clearCallingIdentity();
+            try {
+                try (java.io.OutputStream out = ctx.getContentResolver().openOutputStream(fileUri, "w")) {
+                    if (out == null || !bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        deliverScreenRecError(ctx, providerUri, token, "error", "写入临时截图失败");
+                        return false;
+                    }
+                    out.flush();
+                }
+                Bundle fallbackPayload = new Bundle();
+                fallbackPayload.putString("capture_status", "ok");
+                fallbackPayload.putString("file_fallback_path", token);
+                Bundle reply = ctx.getContentResolver().call(
+                        providerUri, "deliverScreenCapture", token, fallbackPayload);
+                return reply != null && reply.getBoolean("accepted", false);
+            } finally {
+                android.os.Binder.restoreCallingIdentity(identity);
+            }
+        } catch (Throwable t) {
+            log(PortalLog.WARN, TAG, "deliverScreenRecFileFallback failed", t);
+            deliverScreenRecError(ctx, providerUri, token, "error", "临时截图回传失败");
+            return false;
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) {
+                bmp.recycle();
+            }
+        }
+    }
+
+    private static void deliverScreenRecError(Context ctx, Uri providerUri,
+                                              String token, String status, String message) {
+        try {
+            Bundle err = new Bundle();
+            err.putString("capture_status", status);
+            err.putString("capture_error_msg", message);
+            long identity = android.os.Binder.clearCallingIdentity();
+            try {
+                ctx.getContentResolver().call(providerUri, "deliverScreenCapture", token, err);
+            } finally {
+                android.os.Binder.restoreCallingIdentity(identity);
+            }
+        } catch (Throwable t) {
+            log(PortalLog.WARN, TAG, "deliverScreenRecError failed: " + t);
+        }
+    }
+
+    private static void launchScreenRecActivity(Context ctx, String token, int senderUid) {
+        Intent launch = new Intent()
+                .setComponent(new ComponentName("com.github.leaf.hyperportal", SCREENREC_ACTIVITY_CLASS))
+                .putExtra("session_token", token)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_NO_ANIMATION
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+        long identity = android.os.Binder.clearCallingIdentity();
+        try {
+            int userId = senderUid >= 0 ? PortalUserRouting.userId(senderUid) : 0;
+            android.os.UserHandle handle = android.os.UserHandle.getUserHandleForUid(
+                    userId * 100000);
+            try {
+                Method m = Context.class.getMethod(
+                        "startActivityAsUser", Intent.class, android.os.UserHandle.class);
+                m.invoke(ctx, launch, handle);
+            } catch (Throwable ignored) {
+                ctx.startActivity(launch);
+            }
+        } catch (Throwable t) {
+            log(PortalLog.WARN, TAG, "launchScreenRecActivity failed", t);
+        } finally {
+            android.os.Binder.restoreCallingIdentity(identity);
+        }
+    }
+
     private static void ensureConfigReceiver(Context ctx) {
         if (sReceiverRegistered || ctx == null) return;
         try {
             IntentFilter filter = new IntentFilter("com.github.leaf.hyperportal.ACTION_CONFIG_CHANGED");
             filter.addAction(ACTION_GRANT_SELFTEST);
             filter.addAction("com.github.leaf.hyperportal.GRANT_CLONE_STAGING");
+            filter.addAction(ACTION_CAPTURE_SCREEN_FOR_RECOGNITION);
+            filter.addAction(ACTION_LAUNCH_XIAOAI_SCREEN_TRANSLATE);
             BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
+                    if (intent != null && ACTION_CAPTURE_SCREEN_FOR_RECOGNITION.equals(intent.getAction())) {
+                        final int senderUid = getSentFromUid();
+                        if (!isHyperPortalCaller(context, senderUid)) {
+                            log(PortalLog.WARN, TAG, "reject screenrec capture from uid=" + senderUid);
+                            return;
+                        }
+                        final String token = intent.getStringExtra("session_token");
+                        if (token == null || token.isEmpty()) {
+                            return;
+                        }
+                        log(PortalLog.INFO, TAG, "screenrec capture request uid=" + senderUid + " token=" + token);
+                        sScreenRecExecutor.execute(() -> handleScreenRecCapture(context, token, senderUid));
+                        return;
+                    }
+                    if (intent != null && ACTION_LAUNCH_XIAOAI_SCREEN_TRANSLATE.equals(intent.getAction())) {
+                        final int senderUid = getSentFromUid();
+                        if (!isHyperPortalCaller(context, senderUid)) {
+                            log(PortalLog.WARN, TAG, "reject xiaoai screen translate from uid=" + senderUid);
+                            return;
+                        }
+                        boolean dispatched = dispatchXiaoAiScreenTranslate(context, senderUid);
+                        if (dispatched && isOrderedBroadcast()) {
+                            setResultCode(android.app.Activity.RESULT_OK);
+                        }
+                        return;
+                    }
                     if (intent != null && "com.github.leaf.hyperportal.GRANT_CLONE_STAGING".equals(intent.getAction())) {
                         final int senderUid = getSentFromUid();
                         sNotifyExecutor.execute(() -> grantCloneStaging(context, intent, senderUid));
@@ -2407,9 +2746,44 @@ public final class PortalSystemModule {
             } else {
                 ctx.registerReceiver(receiver, filter);
             }
+            sConfigReceiver = receiver;
+            sConfigReceiverContext = ctx;
             sReceiverRegistered = true;
         } catch (Throwable t) {
             log(PortalLog.WARN, TAG, "ensureConfigReceiver failed: " + t);
+        }
+    }
+
+    private static boolean dispatchXiaoAiScreenTranslate(Context ctx, int senderUid) {
+        if (ctx == null) return false;
+        long identity = android.os.Binder.clearCallingIdentity();
+        try {
+            Intent target = new Intent(XIAOAI_ACTION_TRANSLATION);
+            target.setComponent(new ComponentName(XIAOAI_PACKAGE, XIAOAI_TRANSLATION_RECEIVER));
+            target.putExtra("type", "screen");
+            target.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES | Intent.FLAG_RECEIVER_FOREGROUND);
+            List<android.content.pm.ResolveInfo> receivers =
+                    ctx.getPackageManager().queryBroadcastReceivers(target, 0);
+            if (receivers == null || receivers.isEmpty()) {
+                log(PortalLog.WARN, TAG, "XiaoAi TranslationReceiver not resolved");
+                return false;
+            }
+            try {
+                android.os.UserHandle user = android.os.UserHandle.getUserHandleForUid(senderUid);
+                Method sendAsUser = Context.class.getMethod(
+                        "sendBroadcastAsUser", Intent.class, android.os.UserHandle.class);
+                sendAsUser.invoke(ctx, target, user);
+            } catch (Throwable reflectErr) {
+                log(PortalLog.WARN, TAG, "sendBroadcastAsUser failed, using sendBroadcast: " + reflectErr);
+                ctx.sendBroadcast(target);
+            }
+            log(PortalLog.INFO, TAG, "dispatched XiaoAi screen translation uid=" + senderUid);
+            return true;
+        } catch (Throwable t) {
+            log(PortalLog.WARN, TAG, "dispatchXiaoAiScreenTranslate failed: " + t);
+            return false;
+        } finally {
+            android.os.Binder.restoreCallingIdentity(identity);
         }
     }
 

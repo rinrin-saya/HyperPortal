@@ -2,6 +2,9 @@
 package com.github.leaf.hyperportal.ui
 
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -23,13 +26,17 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.github.leaf.hyperportal.R
 import com.github.leaf.hyperportal.bigbang.TextSegmenter
 import com.github.leaf.hyperportal.data.HyperPortalPreferences
+import com.github.leaf.hyperportal.screenrec.ScreenRecognitionContract
+import com.github.leaf.hyperportal.screenrec.ScreenRecognitionShortcutHelper
+import com.github.leaf.hyperportal.screenrec.ScreenRecognitionTriggerActivity
 import com.github.leaf.hyperportal.ui.component.PortalPageScaffold
 import com.github.leaf.hyperportal.ui.component.nextBlock
+import com.github.leaf.hyperportal.util.LocalPageBackdrop
 import com.github.leaf.hyperportal.util.PortalLog
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 
@@ -42,6 +49,7 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 @Composable
 fun SettingsPage(bottomPadding: Dp) {
     val context = LocalContext.current
+    val pageBackdrop = LocalPageBackdrop.current
     var masterSwitch by remember {
         mutableStateOf(HyperPortalPreferences.getConfig(context).masterSwitch)
     }
@@ -96,6 +104,15 @@ fun SettingsPage(bottomPadding: Dp) {
     var preloadTextSegmenter by remember {
         mutableStateOf(HyperPortalPreferences.getConfig(context).preloadTextSegmenter)
     }
+    var bigBangStyle by remember {
+        mutableStateOf(HyperPortalPreferences.getBigBangStyle(context))
+    }
+    var screenRecShortcutDelayMs by remember {
+        mutableIntStateOf(HyperPortalPreferences.getScreenRecShortcutDelayMs(context).toInt())
+    }
+    var screenRecTileDelayMs by remember {
+        mutableIntStateOf(HyperPortalPreferences.getScreenRecTileDelayMs(context).toInt())
+    }
 
     // Refresh state when resuming from BlacklistActivity / TargetSettingsActivity
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -121,6 +138,9 @@ fun SettingsPage(bottomPadding: Dp) {
                 islandHoverDuration = config.islandHoverDuration
                 blacklist = config.blacklist
                 preloadTextSegmenter = config.preloadTextSegmenter
+                bigBangStyle = HyperPortalPreferences.getBigBangStyle(context)
+                screenRecShortcutDelayMs = HyperPortalPreferences.getScreenRecShortcutDelayMs(context).toInt()
+                screenRecTileDelayMs = HyperPortalPreferences.getScreenRecTileDelayMs(context).toInt()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -143,10 +163,11 @@ fun SettingsPage(bottomPadding: Dp) {
                         HyperPortalPreferences.setMasterSwitch(context, checked)
                     },
                 )
-                OverlayDropdownPreference(
+                GlassDropdownPreference(
                     title = "中转站方式",
                     items = listOf("侧边栏", "超级岛"),
                     selectedIndex = if (transferDockIsland) 1 else 0,
+                    backdrop = pageBackdrop,
                     enabled = masterSwitch,
                     onSelectedIndexChange = { index ->
                         transferDockIsland = index == 1
@@ -243,6 +264,26 @@ fun SettingsPage(bottomPadding: Dp) {
                         }
                     },
                 )
+                GlassDropdownPreference(
+                    title = "提取文字 / 分词样式",
+                    summary = if (bigBangStyle == HyperPortalPreferences.BIGBANG_STYLE_GLASS) {
+                        "Miuix Glass 底部抽屉（原生组件，适配提取文字与图片 OCR）"
+                    } else {
+                        "经典悬浮窗（类锤子 BigBang 样式）"
+                    },
+                    items = listOf("Miuix Glass 抽屉", "经典悬浮窗（BigBang）"),
+                    selectedIndex = if (bigBangStyle == HyperPortalPreferences.BIGBANG_STYLE_GLASS) 0 else 1,
+                    backdrop = pageBackdrop,
+                    onSelectedIndexChange = { index ->
+                        val nextStyle = if (index == 0) {
+                            HyperPortalPreferences.BIGBANG_STYLE_GLASS
+                        } else {
+                            HyperPortalPreferences.BIGBANG_STYLE_CLASSIC
+                        }
+                        bigBangStyle = nextStyle
+                        HyperPortalPreferences.setBigBangStyle(context, nextStyle)
+                    },
+                )
             }
         }
 
@@ -332,7 +373,7 @@ fun SettingsPage(bottomPadding: Dp) {
                 val isBoth = triggerPosition == HyperPortalPreferences.POSITION_BOTH
                 val isTop = triggerPosition == HyperPortalPreferences.POSITION_TOP
 
-                OverlayDropdownPreference(
+                GlassDropdownPreference(
                     title = "触发位置",
                     summary = when {
                         isTop -> "拖到超级岛并稍作停留展开应用条，停在两端可滚动；需要系统原生超级岛支持"
@@ -342,6 +383,7 @@ fun SettingsPage(bottomPadding: Dp) {
                     },
                     items = positionItems,
                     selectedIndex = selectedPositionIndex,
+                    backdrop = pageBackdrop,
                     enabled = masterSwitch,
                     onSelectedIndexChange = { index ->
                         val newPos = when (index) {
@@ -400,6 +442,81 @@ fun SettingsPage(bottomPadding: Dp) {
             }
         }
 
+        // Group: 全屏识别（独立于传送门开关）
+        item(key = "title_screen_rec") {
+            SmallTitle(text = stringResource(R.string.screen_rec_section_title))
+        }
+        item(key = "card_screen_rec") {
+            Card(modifier = Modifier.nextBlock()) {
+                ArrowPreference(
+                    title = stringResource(R.string.screen_rec_pin_title),
+                    summary = stringResource(R.string.screen_rec_pin_summary),
+                    onClick = {
+                        val msg = when (ScreenRecognitionShortcutHelper.requestPinDesktopShortcut(context)) {
+                            ScreenRecognitionShortcutHelper.PinResult.REQUESTED ->
+                                "已请求添加到桌面；若未出现，请开启「桌面快捷方式」权限"
+                            ScreenRecognitionShortcutHelper.PinResult.UNSUPPORTED ->
+                                "当前桌面不支持创建快捷方式"
+                            ScreenRecognitionShortcutHelper.PinResult.FAILED ->
+                                "请求失败，请检查「桌面快捷方式」权限"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    },
+                )
+                ArrowPreference(
+                    title = stringResource(R.string.screen_rec_trigger_title),
+                    summary = stringResource(R.string.screen_rec_trigger_summary),
+                    onClick = {
+                        context.startActivity(
+                            Intent(context, ScreenRecognitionTriggerActivity::class.java).apply {
+                                action = ScreenRecognitionContract.ACTION_START_SCREEN_RECOGNITION
+                            },
+                        )
+                    },
+                )
+                ArrowPreference(
+                    title = stringResource(R.string.screen_rec_perm_title),
+                    summary = stringResource(R.string.screen_rec_perm_summary),
+                    onClick = {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            ),
+                        )
+                    },
+                )
+                SliderPreference(
+                    title = "快捷方式 / 外部触发延时",
+                    summary = "$screenRecShortcutDelayMs 毫秒（等待桌面菜单或悬浮触发 UI 淡出后再截屏）",
+                    value = screenRecShortcutDelayMs.toFloat(),
+                    valueRange = 0f..1000f,
+                    steps = 19,
+                    onValueChange = { raw ->
+                        val rounded = ((Math.round(raw) + 25) / 50 * 50).coerceIn(0, 1000)
+                        if (rounded != screenRecShortcutDelayMs) {
+                            screenRecShortcutDelayMs = rounded
+                            HyperPortalPreferences.setScreenRecShortcutDelayMs(context, rounded)
+                        }
+                    },
+                )
+                SliderPreference(
+                    title = "控制中心磁贴延时",
+                    summary = "$screenRecTileDelayMs 毫秒（等待控制中心完全收起后再截屏）",
+                    value = screenRecTileDelayMs.toFloat(),
+                    valueRange = 100f..1200f,
+                    steps = 21,
+                    onValueChange = { raw ->
+                        val rounded = ((Math.round(raw) + 25) / 50 * 50).coerceIn(100, 1200)
+                        if (rounded != screenRecTileDelayMs) {
+                            screenRecTileDelayMs = rounded
+                            HyperPortalPreferences.setScreenRecTileDelayMs(context, rounded)
+                        }
+                    },
+                )
+            }
+        }
+
         // Group 3: 手势排除
         item(key = "title_blacklist") {
             SmallTitle(text = "手势排除")
@@ -430,7 +547,7 @@ fun SettingsPage(bottomPadding: Dp) {
                     PortalLog.OFF, PortalLog.ERROR, PortalLog.WARN,
                     PortalLog.INFO, PortalLog.DEBUG, PortalLog.VERBOSE,
                 )
-                OverlayDropdownPreference(
+                GlassDropdownPreference(
                     title = stringResource(R.string.log_level_title),
                     summary = stringResource(
                         if (logLevel == PortalLog.OFF) R.string.log_level_summary_off
@@ -438,6 +555,7 @@ fun SettingsPage(bottomPadding: Dp) {
                     ),
                     items = stringArrayResource(R.array.log_level_entries).toList(),
                     selectedIndex = levels.indexOf(logLevel),
+                    backdrop = pageBackdrop,
                     onSelectedIndexChange = { index ->
                         logLevel = levels[index]
                         HyperPortalPreferences.setLogLevel(context, logLevel)

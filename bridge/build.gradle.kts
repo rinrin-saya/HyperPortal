@@ -1,3 +1,7 @@
+import org.gradle.api.tasks.compile.AbstractCompile
+import org.gradle.api.tasks.compile.JavaCompile
+import org.gradle.api.tasks.testing.Test
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -11,8 +15,17 @@ val unsignedBuild = providers.gradleProperty("hyperportal.unsigned")
 
 android {
     namespace = "com.github.leaf.hyperportal"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
     ndkVersion = "26.1.10909125"
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
 
     defaultConfig {
         applicationId = "com.github.leaf.hyperportal"
@@ -92,8 +105,37 @@ android {
     }
 }
 
+// Compile the AES-side pure-Java LivePhotoRules into the unit-test classpath only
+// (bridge unit tests never link the rest of the AES dex or alter release APKs).
+val livePhotoRulesUnitTestClasses = layout.buildDirectory.dir("livePhotoRulesUnitTest/classes")
+val compileLivePhotoRulesForUnitTest = tasks.register<JavaCompile>("compileLivePhotoRulesForUnitTest") {
+    source(rootProject.file("aes/src/dev/dragshare/catcher/LivePhotoRules.java"))
+    classpath = files()
+    destinationDirectory.set(livePhotoRulesUnitTestClasses)
+    options.encoding = "UTF-8"
+    options.release.set(11)
+}
+
+afterEvaluate {
+    tasks.matching { it.name == "compileDebugUnitTestJavaWithJavac" || it.name == "compileDebugUnitTestKotlin" }.configureEach {
+        dependsOn(compileLivePhotoRulesForUnitTest)
+        (this as? AbstractCompile)?.let { compileTask ->
+            compileTask.classpath = (compileTask.classpath ?: files()) + files(livePhotoRulesUnitTestClasses)
+        }
+    }
+    tasks.named<Test>("testDebugUnitTest") {
+        dependsOn(compileLivePhotoRulesForUnitTest)
+        testTaskClasspathWithLiveRules()
+    }
+}
+
+fun Test.testTaskClasspathWithLiveRules() {
+    classpath = classpath + files(livePhotoRulesUnitTestClasses)
+}
+
 dependencies {
     compileOnly(libs.libxposed.api)
+
     implementation(libs.libxposed.service)
     implementation(libs.activity.compose)
     implementation(libs.compose.material3)
@@ -102,9 +144,16 @@ dependencies {
 
     implementation(libs.miuix.ui.android)
     implementation(libs.miuix.preference.android)
-    implementation(libs.miuix.icons.android)
+    implementation(libs.miuix.icons.symbol.android)
     implementation(libs.miuix.blur.android)
+    implementation(libs.miuix.glass.android)
     implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+    }
 }
